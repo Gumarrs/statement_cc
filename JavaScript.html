@@ -1,0 +1,634 @@
+<script>
+  let storeList = [];
+  let activeWeekName = "Week 1";
+  let periodMode = "weekly"; // "weekly" | "monthly"
+  let varpenMode = "both";   // "both" | "variance" | "penyusutan"
+  let runMode = "weekly";    // mode yang dipakai saat Generate ditekan
+  let results = [];          // hasil per store (single = 1 item, batch = banyak)
+  let lastFilters = null;
+  let dirty = false;         // true jika textarea diedit manual
+  let busy = false;
+
+  const FILTER_LABELS = {
+    inTito: "In, TITO",
+    waste: "Waste",
+    variance: "Variance Usage",
+    penyusutan: "Penyusutan",
+    kitchen: "Kitchen Supplies - SO",
+    finding: "Finding"
+  };
+  const OPS_KEYS = ["inTito", "waste", "variance", "penyusutan", "kitchen"];
+  const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII"];
+  const TITLE_RE = /^STATEMENT COST CONTROL - (WEEKLY|MONTHLY) EVALUATION REPORT$/;
+  function reportTitle(mode) {
+    return "STATEMENT COST CONTROL - " + (mode === "monthly" ? "MONTHLY" : "WEEKLY") + " EVALUATION REPORT";
+  }
+
+  // ==========================================================================
+  // INISIALISASI
+  // ==========================================================================
+  window.onload = function() {
+    google.script.run.withSuccessHandler(function(stores) {
+      storeList = stores || [];
+      const select = document.getElementById("storeSelect");
+      select.innerHTML = "";
+      storeList.forEach(function(st) {
+        const opt = document.createElement("option");
+        opt.value = st; opt.textContent = st;
+        select.appendChild(opt);
+      });
+    }).getStoreList();
+
+    google.script.run.withSuccessHandler(function(years) {
+      const sel = document.getElementById("yearSelect");
+      sel.innerHTML = "";
+      (years || []).forEach(function(y) {
+        const o = document.createElement("option");
+        o.value = y; o.textContent = y;
+        sel.appendChild(o);
+      });
+      loadMonths();
+    }).withFailureHandler(function(err) {
+      showStatus("Gagal membaca folder Drive: " + err.message, "error");
+    }).getYearList();
+
+    document.getElementById("statementBox").addEventListener("input", function() { dirty = true; });
+  };
+
+  function loadMonths() {
+    const sel = document.getElementById("monthSelect");
+    sel.innerHTML = "<option value=''>Memuat bulan...</option>";
+    google.script.run.withSuccessHandler(function(months) {
+      sel.innerHTML = "";
+      if (!months || months.length === 0) {
+        sel.innerHTML = "<option value=''>Folder bulan tidak ditemukan</option>";
+        return;
+      }
+      const nowIdx = new Date().getMonth();
+      months.forEach(function(m) {
+        const o = document.createElement("option");
+        o.value = m.id; o.textContent = m.label;
+        o.setAttribute("data-order", m.order);
+        if (m.order === nowIdx) o.selected = true;
+        sel.appendChild(o);
+      });
+    }).withFailureHandler(function(err) {
+      sel.innerHTML = "<option value=''>Gagal memuat</option>";
+      showStatus("Gagal membaca folder bulan: " + err.message, "error");
+    }).getMonthList(document.getElementById("yearSelect").value);
+  }
+
+  function getMonthFolderId() { return document.getElementById("monthSelect").value; }
+  function getYear() { return document.getElementById("yearSelect").value; }
+  function getMonthIdx() {
+    const ms = document.getElementById("monthSelect");
+    const opt = ms.options[ms.selectedIndex];
+    return opt ? opt.getAttribute("data-order") : "";
+  }
+
+  // ==========================================================================
+  // PERIODE
+  // ==========================================================================
+  function setWeekPreset(start, end, label, btnEl) {
+    document.getElementById("startDate").value = start;
+    document.getElementById("endDate").value = end;
+    activeWeekName = label;
+    periodMode = (label === "Bulan") ? "monthly" : "weekly";
+    document.querySelectorAll(".preset-btn").forEach(function(b) { b.classList.remove("active"); });
+    if (btnEl) btnEl.classList.add("active");
+  }
+
+  function onManualDateChange() {
+    document.querySelectorAll(".preset-btn").forEach(function(b) { b.classList.remove("active"); });
+    const s = document.getElementById("startDate").value;
+    const e = document.getElementById("endDate").value;
+    activeWeekName = "Custom (Tgl " + s + "-" + e + ")";
+    periodMode = "weekly";
+  }
+
+  function getPeriodLabel() {
+    const ms = document.getElementById("monthSelect");
+    const monthTxt = ms.options[ms.selectedIndex] ? ms.options[ms.selectedIndex].text : "";
+    const label = periodMode === "monthly" ? "Bulanan" : activeWeekName;
+    return label + " - " + monthTxt + " " + getYear();
+  }
+
+  function showStatus(msg, type) {
+    const bar = document.getElementById("statusBar");
+    bar.className = "status-bar status-" + type;
+    bar.innerHTML = msg;
+    bar.style.display = "block";
+  }
+
+  function setBusy(b) {
+    busy = b;
+    document.getElementById("btnSingle").disabled = b;
+    document.getElementById("btnBatch").disabled = b;
+  }
+
+  function readInputs() {
+    let startDate = parseInt(document.getElementById("startDate").value, 10);
+    let endDate = parseInt(document.getElementById("endDate").value, 10);
+    if (!getMonthFolderId()) { alert("Pilih tahun dan bulan terlebih dahulu."); return null; }
+    runMode = periodMode;
+    if (isNaN(startDate) || isNaN(endDate) || startDate > endDate) { alert("Rentang tanggal tidak valid."); return null; }
+    return { startDate: startDate, endDate: endDate };
+  }
+
+  // ==========================================================================
+  // EKSEKUSI 1 STORE
+  // ==========================================================================
+  function runSingleStore() {
+    if (busy) return;
+    const storeName = document.getElementById("storeSelect").value;
+    if (!storeName) return alert("Pilih store terlebih dahulu.");
+    const inp = readInputs();
+    if (!inp) return;
+
+    setBusy(true);
+    showStatus("Sedang menarik data & menyusun Statement Cost Control untuk <b>" + esc(storeName) + "</b>...", "info");
+    document.getElementById("statementSection").style.display = "none";
+    document.getElementById("evidenceSection").style.display = "none";
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        setBusy(false);
+        if (!res.success) { showStatus("Error: " + esc(res.error), "error"); return; }
+        showStatus("Berhasil menyusun Statement Cost Control untuk <b>" + esc(res.storeName) + "</b>.", "success");
+        res.meta.mode = runMode;
+        results = [res];
+        document.getElementById("statementTitle").textContent = "Draft Statement - " + res.storeName + " (" + res.meta.periodLabel + ")";
+        document.getElementById("statementSection").style.display = "block";
+        renderEvidenceTables(res);
+        document.getElementById("evidenceSection").style.display = "block";
+        renderStatement();
+      })
+      .withFailureHandler(function(err) {
+        setBusy(false);
+        showStatus("Gagal menjalankan script: " + esc(err.message), "error");
+      })
+      .generateWeeklyStatement(storeName, inp.startDate, inp.endDate, getPeriodLabel(), getMonthFolderId(), getYear(), getMonthIdx());
+  }
+
+  // ==========================================================================
+  // EKSEKUSI BATCH (SEQUENTIAL AGAR ANTI TIMEOUT)
+  // ==========================================================================
+  let batchIdx = 0;
+
+  function runAllStores() {
+    if (busy) return;
+    if (storeList.length === 0) return alert("Daftar store kosong.");
+    const inp = readInputs();
+    if (!inp) return;
+
+    if (storeList.length > 15 &&
+        !confirm("Batch akan memproses " + storeList.length + " store satu per satu dan bisa memakan beberapa menit. Lanjutkan?")) return;
+
+    setBusy(true);
+    batchIdx = 0;
+    results = [];
+    document.getElementById("statementSection").style.display = "none";
+    document.getElementById("evidenceSection").style.display = "none";
+    processNextBatchStore(inp.startDate, inp.endDate, getPeriodLabel());
+  }
+
+  function processNextBatchStore(startDate, endDate, periodLabel) {
+    if (batchIdx >= storeList.length) {
+      setBusy(false);
+      showStatus("Selesai menyusun Statement untuk seluruh <b>" + storeList.length + " Store</b>.", "success");
+      document.getElementById("statementTitle").textContent = "Kompilasi Statement " + storeList.length + " Store (" + periodLabel + ")";
+      document.getElementById("statementSection").style.display = "block";
+      renderStatement();
+      return;
+    }
+
+    const currentStore = storeList[batchIdx];
+    const pct = Math.round((batchIdx / storeList.length) * 100);
+    showStatus("Memproses <b>" + esc(currentStore) + "</b> (" + (batchIdx + 1) + "/" + storeList.length + " store)..." +
+      '<div class="progress"><span style="width:' + pct + '%"></span></div>', "info");
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (res.success) res.meta.mode = runMode;
+        results.push(res.success ? res : { success: false, storeName: currentStore, error: res.error });
+        batchIdx++;
+        processNextBatchStore(startDate, endDate, periodLabel);
+      })
+      .withFailureHandler(function(err) {
+        results.push({ success: false, storeName: currentStore, error: "ERROR SISTEM: " + err.message });
+        batchIdx++;
+        processNextBatchStore(startDate, endDate, periodLabel);
+      })
+      .generateWeeklyStatement(currentStore, startDate, endDate, periodLabel, getMonthFolderId(), getYear(), getMonthIdx());
+  }
+
+  // ==========================================================================
+  // FILTER STATEMENT
+  // ==========================================================================
+  function getFilters() {
+    const f = {};
+    document.querySelectorAll(".flt").forEach(function(cb) {
+      if (cb.value === "varpen") {
+        f.variance = cb.checked && varpenMode !== "penyusutan";
+        f.penyusutan = cb.checked && varpenMode !== "variance";
+      }
+      else f[cb.value] = cb.checked;
+    });
+    return f;
+  }
+
+  function setFilters(f) {
+    document.querySelectorAll(".flt").forEach(function(cb) {
+      cb.checked = cb.value === "varpen" ? !!(f.variance || f.penyusutan) : !!f[cb.value];
+    });
+  }
+
+  function setFilterPreset(name) {
+    const f = {};
+    Object.keys(FILTER_LABELS).forEach(function(k) { f[k] = (name === "all"); });
+    if (name === "varpen" || name === "variance") f.variance = true;
+    if (name === "varpen" || name === "penyusutan") f.penyusutan = true;
+    if (!confirmDiscardEdits()) return;
+    varpenMode = name === "variance" ? "variance" : (name === "penyusutan" ? "penyusutan" : "both");
+    setFilters(f);
+    renderStatement();
+  }
+
+  function onFilterChange(el) {
+    if (!confirmDiscardEdits()) { setFilters(lastFilters || getFilters()); return; }
+    if (el && el.value === "varpen") varpenMode = "both";
+    renderStatement();
+  }
+
+  function confirmDiscardEdits() {
+    if (!dirty) return true;
+    return confirm("Statement sudah kamu edit manual. Mengubah filter akan menyusun ulang dan menghapus editan tersebut. Lanjutkan?");
+  }
+
+  function renderStatement() {
+    const vl = document.getElementById("varpenLabel");
+    if (vl) vl.textContent = varpenMode === "variance" ? "Variance saja" : (varpenMode === "penyusutan" ? "Penyusutan saja" : "Variance + Penyusutan");
+    if (!results.length) return;
+    const f = getFilters();
+    const parts = results.map(function(r) {
+      if (r.success) return composeOne(r, f);
+      return "=== STORE: " + r.storeName + " ===\n[GAGAL MEMUAT DATA: " + r.error + "]";
+    });
+    document.getElementById("statementBox").value = parts.join("\n\n\n");
+    dirty = false;
+    lastFilters = f;
+    applyEvidenceFilter(f);
+  }
+
+  // Menyusun teks statement 1 store sesuai filter
+  function composeOne(r, f) {
+    const m = r.meta, c = r.counts, S = r.sections, L = [];
+    const selOps = OPS_KEYS.filter(function(k) { return f[k]; });
+    const finOn = !!f.finding;
+    const scope = Object.keys(FILTER_LABELS).filter(function(k) { return f[k]; }).map(function(k) { return FILTER_LABELS[k]; });
+    const fs = (r.details && r.details.findingStats) || { total: c.finding, adjustment: 0, notClear: 0 };
+    const totalIssues = selOps.reduce(function(a, k) { return a + (c[k] || 0); }, 0);
+    let sec = 0;
+
+    L.push("==================================================================");
+    L.push(reportTitle(m.mode));
+    L.push("==================================================================");
+    L.push("Store          : " + m.storeName);
+    L.push("Periode Audit  : " + m.periodLabel + " (Tanggal " + m.startDay + " s.d. " + m.endDay + ")");
+    if (finOn) L.push("Status Finding : " + c.finding + " Temuan (CLEAR - ADJUSTMENT: " + fs.adjustment + " | NOT CLEAR - NO FOLLOW UP: " + fs.notClear + ")");
+    if (scope.length && scope.length < Object.keys(FILTER_LABELS).length) L.push("Cakupan Laporan: " + scope.join(", "));
+    L.push("------------------------------------------------------------------");
+    L.push("");
+
+    if (!selOps.length && !finOn) {
+      L.push("Tidak ada aspek yang dipilih pada filter.");
+      return L.join("\n");
+    }
+
+    // I. Ringkasan
+    L.push(ROMAN[sec++] + ". RINGKASAN KONDISI PENGENDALIAN BIAYA");
+    if (totalIssues === 0 && (!finOn || c.finding === 0)) {
+      L.push("Pada aspek yang dievaluasi (" + scope.join(", ") + "), pengendalian biaya dan kepatuhan administrasi Data Analysis pada periode ini berjalan baik tanpa ditemukan deviasi kritikal maupun tunggakan temuan.");
+    } else {
+      let t = "Berdasarkan hasil verifikasi dan evaluasi Data Analysis pada periode " + m.periodLabel +
+        " (cakupan: " + scope.join(", ") + "), ditemukan " + totalIssues + " titik penyimpangan operasional";
+      if (finOn) t += " serta " + c.finding + " temuan pada rekap monitoring finding (CLEAR - ADJUSTMENT: " + fs.adjustment + ", NOT CLEAR - NO FOLLOW UP: " + fs.notClear + ")";
+      L.push(t + ".");
+    }
+    L.push("");
+
+    // II. Evaluasi per aspek
+    if (selOps.length) {
+      L.push(ROMAN[sec++] + ". EVALUASI TEMUAN HARIAN PER ASPEK");
+      selOps.forEach(function(k, i) {
+        if (i > 0) L.push("");
+        L.push((i + 1) + ". " + S[k].title);
+        S[k].lines.forEach(function(x) { L.push(x); });
+      });
+      L.push("");
+    }
+
+    // III. Finding
+    if (finOn) {
+      L.push(ROMAN[sec++] + ". " + S.finding.title);
+      S.finding.lines.forEach(function(x) { L.push(x); });
+      L.push("");
+    }
+
+    // IV. RCA
+    if (selOps.length) {
+      L.push(ROMAN[sec++] + ". ROOT CAUSE ANALYSIS (RCA) & DAMPAK TERHADAP COGS");
+      const pts = r.rca.points.filter(function(p) {
+        return p.hasIssue && p.keys.some(function(k) { return f[k]; });
+      });
+      if (!pts.length) {
+        L.push(r.rca.none);
+      } else {
+        pts.forEach(function(p) { L.push(p.text); });
+        L.push(r.rca.finance);
+      }
+      L.push("");
+    }
+
+    // V. Rekomendasi
+    const recs = r.rekom.filter(function(x) { return x.keys.some(function(k) { return f[k]; }); });
+    if (recs.length) {
+      L.push(ROMAN[sec++] + ". REKOMENDASI TINDAK LANJUT");
+      recs.forEach(function(x, i) { L.push((i + 1) + ". " + x.text); });
+      L.push("");
+    }
+
+    // VI. Kesimpulan
+    L.push(ROMAN[sec++] + ". KESIMPULAN");
+    const asp = [];
+    if (f.inTito) asp.push({ n: "In, TITO", c: c.inTito, t: c.inTito + " transaksi berindikator ADJUST BY CC / NOT CLEAR", ok: "tidak ditemukan transaksi berindikator ADJUST BY CC / NOT CLEAR" });
+    if (f.waste) asp.push({ n: "Waste", c: c.waste, t: c.waste + " entri waste belum valid / belum CLEAR", ok: "seluruh entri waste valid dan CLEAR" });
+    if (f.variance) asp.push({ n: "Variance Usage", c: c.variance,
+      t: c.variance + " item berindikator 🔴" + ((r.details.varianceTotals && r.details.varianceTotals.totalLossRp > 0) ? " dengan estimasi selisih " + formatRpClient(r.details.varianceTotals.totalLossRp) : ""),
+      ok: "pemakaian bahan baku dalam batas toleransi" });
+    if (f.penyusutan) asp.push({ n: "Penyusutan", c: c.penyusutan, t: c.penyusutan + " item penyusutan melebihi toleransi (🔴)", ok: "penyusutan dalam standar rendemen" });
+    if (f.kitchen) asp.push({ n: "Kitchen Supplies", c: c.kitchen, t: c.kitchen + " anomali pencatatan (usage / ending stock minus)", ok: "tidak ada anomali minus" });
+    if (finOn) asp.push({ n: "Finding", c: c.finding, t: c.finding + " temuan finding (CLEAR - ADJUSTMENT: " + fs.adjustment + " | NOT CLEAR - NO FOLLOW UP: " + fs.notClear + ")", ok: "tidak ada temuan finding pada periode ini" });
+
+    const totalAll = asp.reduce(function(a, x) { return a + x.c; }, 0);
+    if (totalAll === 0) {
+      L.push("Berdasarkan evaluasi periode " + m.periodLabel + ", pengendalian biaya store " + m.storeName + " pada aspek yang dievaluasi (" + scope.join(", ") + ") berada dalam kondisi TERKENDALI tanpa ditemukan penyimpangan maupun tunggakan temuan. Kedisiplinan pencatatan dan kepatuhan prosedur perlu dipertahankan.");
+    } else {
+      L.push("Berdasarkan evaluasi periode " + m.periodLabel + ", pengendalian biaya store " + m.storeName + " masih memerlukan perbaikan dengan rincian sebagai berikut:");
+      asp.forEach(function(x) { L.push("   - " + x.n + ": " + (x.c > 0 ? x.t : x.ok) + "."); });
+      const top = asp.filter(function(x) { return x.c > 0; }).sort(function(a, b) { return b.c - a.c; }).slice(0, 2).map(function(x) { return x.n; });
+      let closing = "Aspek yang menjadi prioritas perbaikan adalah " + top.join(" dan ") + ".";
+      if (finOn && fs.notClear > 0) closing += " Terdapat " + fs.notClear + " temuan NOT CLEAR - NO FOLLOW UP yang wajib segera diselesaikan sebelum melewati Due Date.";
+      closing += " Store diharapkan menindaklanjuti seluruh rekomendasi di atas agar tidak terjadi akumulasi selisih yang berdampak pada COGS dan margin store.";
+      L.push(closing);
+    }
+
+    return L.join("\n");
+  }
+
+  // ==========================================================================
+  // EVIDENCE TABLES
+  // ==========================================================================
+  function esc(s) {
+    return String(s === null || s === undefined ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function renderEvidenceTables(res) {
+    const d = res.details;
+    const c = res.counts;
+
+    document.getElementById("cntInTito").textContent = c.inTito;
+    document.getElementById("cntWaste").textContent = c.waste;
+    document.getElementById("cntVariance").textContent = c.variance;
+    document.getElementById("cntPenyusutan").textContent = c.penyusutan;
+    document.getElementById("cntKitchen").textContent = c.kitchen;
+    document.getElementById("cntRecap").textContent = c.finding;
+
+    const fill = function(id, arr, rowFn, cols) {
+      const tbody = document.getElementById(id);
+      tbody.innerHTML = arr.length === 0
+        ? '<tr><td colspan="' + cols + '" class="empty-row">Tidak ada temuan / anomali pada periode ini.</td></tr>'
+        : arr.map(rowFn).join("");
+    };
+
+    fill("bodyInTito", d.inTito, function(r) {
+      return "<tr><td>Tgl " + esc(r.date) + "</td><td>" + esc(r.kategori) + "</td><td>" + esc(r.source) + "</td><td><b>" + esc(r.item) +
+        "</b></td><td>" + esc(r.qty) + " " + esc(r.uom) + '</td><td class="text-danger">' + esc(r.status) + "</td><td>" + esc(r.issue) + "</td></tr>";
+    }, 7);
+
+    fill("bodyWaste", d.waste, function(r) {
+      return "<tr><td>Tgl " + esc(r.date) + "</td><td>" + esc(r.kategori) + "</td><td><b>" + esc(r.item) + "</b></td><td>" + esc(r.qty) + " " + esc(r.uom) +
+        "</td><td>" + esc(r.remark) + '</td><td class="text-danger">' + esc(r.status) + "</td><td>" + esc(r.issue) + "</td></tr>";
+    }, 7);
+
+    fill("bodyVariance", d.variance, function(r) {
+      let lossDisplay;
+      if (!r.priceFound) {
+        lossDisplay = '<span style="color:#94a3b8; font-size:11.5px;">Harga COGS tidak ditemukan</span>';
+      } else if (r.uomWarning) {
+        lossDisplay = '<span style="color:#b45309; font-size:11.5px;">Cek ' + esc(r.uomWarning) + " (@ " + esc(r.priceLabel) + ")</span>";
+      } else {
+        lossDisplay = '<span class="text-danger">' + formatRpClient(r.totalLossRp) + '</span><div style="font-size:11px; color:#64748b;">@ ' + esc(r.priceLabel) + "</div>";
+      }
+      return "<tr><td>" + esc(r.category) + "</td><td><b>" + esc(r.item) + '</b></td><td class="text-danger">' + r.redDays.length +
+        "x</td><td>Tgl " + r.redDays.join(", ") + "</td><td>" + r.totalVariance.toFixed(2) + " " + esc(r.uom) + "</td><td>" + lossDisplay + "</td></tr>";
+    }, 6);
+
+    const footVar = document.getElementById("footVariance");
+    if (d.variance && d.variance.length > 0 && d.varianceTotals) {
+      footVar.innerHTML = '<tr style="background:#fef2f2; font-weight:700;">' +
+        '<td colspan="5" style="text-align:right; color:#7f1d1d;">TOTAL ESTIMASI KERUGIAN VARIANCE USAGE ' +
+        '<span style="font-weight:400; font-size:11.5px; color:#991b1b;">(Lebih Pakai: ' + formatRpClient(d.varianceTotals.overuseRp) +
+        " | Selisih Sistem: " + formatRpClient(d.varianceTotals.underuseRp) + ")</span></td>" +
+        '<td style="color:#dc2626; font-size:13.5px;">' + formatRpClient(d.varianceTotals.totalLossRp) + "</td></tr>";
+    } else {
+      footVar.innerHTML = "";
+    }
+
+    fill("bodyPenyusutan", d.penyusutan, function(r) {
+      return "<tr><td><b>" + esc(r.item) + '</b></td><td class="text-danger">' + r.redDays.length + "x</td><td>Tgl " + r.redDays.join(", ") +
+        "</td><td>" + r.totalShrinkageQty.toFixed(2) + " " + esc(r.uom) + "</td></tr>";
+    }, 4);
+
+    fill("bodyKitchen", d.kitchen, function(r) {
+      return "<tr><td>Tgl " + esc(r.date) + "</td><td><b>" + esc(r.item) + "</b></td><td>" + esc(r.endStock) + " " + esc(r.uom) +
+        "</td><td>" + esc(r.usage) + " " + esc(r.uom) + '</td><td class="text-danger">' + esc(r.issue) + "</td></tr>";
+    }, 5);
+
+    fill("bodyRecap", d.finding, function(r) {
+      const cls = r.status === "NOT CLEAR" ? ' class="text-danger"' : "";
+      return "<tr><td>Tgl " + esc(r.date) + "</td><td>Tgl " + esc(r.dueDate) + "</td><td>" + esc(r.sheet) +
+        "</td><td>" + esc(r.klasifikasi) + "</td><td><b>" + esc(r.item) + "</b></td><td" + cls + ">" + esc(r.status) + "</td><td>" + esc(r.followUp) + "</td></tr>";
+    }, 7);
+  }
+
+  // Tab evidence mengikuti filter statement
+  function applyEvidenceFilter(f) {
+    const btns = document.querySelectorAll(".tab-btn");
+    let activeHidden = false;
+    btns.forEach(function(b) {
+      const show = !!f[b.getAttribute("data-key")];
+      b.style.display = show ? "" : "none";
+      if (!show && b.classList.contains("active")) activeHidden = true;
+    });
+    if (activeHidden) {
+      for (let i = 0; i < btns.length; i++) {
+        if (btns[i].style.display !== "none") { btns[i].click(); break; }
+      }
+    }
+  }
+
+  function openEvidenceTab(tabId, btnEl) {
+    document.querySelectorAll(".tab-pane").forEach(function(p) { p.classList.remove("active"); });
+    document.querySelectorAll(".tab-btn").forEach(function(b) { b.classList.remove("active"); });
+    document.getElementById(tabId).classList.add("active");
+    btnEl.classList.add("active");
+  }
+
+  // ==========================================================================
+  // COPY, TXT
+  // ==========================================================================
+  function copyStatement() {
+    const box = document.getElementById("statementBox");
+    box.select();
+    document.execCommand("copy");
+    alert("Statement berhasil disalin ke clipboard!");
+  }
+
+  function getFileBaseName() {
+    return document.getElementById("statementTitle").textContent.replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "");
+  }
+
+  function downloadBlob(blob, filename) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function() { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  }
+
+  function downloadTxt() {
+    const text = document.getElementById("statementBox").value;
+    downloadBlob(new Blob([text], { type: "text/plain;charset=utf-8" }), getFileBaseName() + ".txt");
+  }
+
+  // ==========================================================================
+  // EXPORT WORD & PDF (memakai isi kotak teks saat ini, termasuk editan manual)
+  // ==========================================================================
+  function bulletRow(level, mark, txt) {
+    const off = level >= 2 ? 36 : 14;
+    return '<table style="width:100%;border-collapse:collapse;margin:0 0 3px 0;"><tr>' +
+      '<td style="width:' + off + 'px;padding:0;"></td>' +
+      '<td style="width:14px;vertical-align:top;padding:0;">' + mark + '</td>' +
+      '<td style="vertical-align:top;text-align:justify;padding:0;">' + esc(txt) + '</td></tr></table>';
+  }
+
+  function numberRow(num, txt) {
+    return '<table style="width:100%;border-collapse:collapse;margin:0 0 4px 0;"><tr>' +
+      '<td style="width:24px;vertical-align:top;padding:0;">' + esc(num) + '</td>' +
+      '<td style="vertical-align:top;text-align:justify;padding:0;">' + esc(txt) + '</td></tr></table>';
+  }
+
+  function metaRow(label, value) {
+    return '<table style="width:100%;border-collapse:collapse;margin:0 0 2px 0;"><tr>' +
+      '<td style="width:105px;vertical-align:top;padding:0;"><b>' + esc(label) + '</b></td>' +
+      '<td style="width:10px;vertical-align:top;padding:0;">:</td>' +
+      '<td style="vertical-align:top;text-align:justify;padding:0;">' + esc(value) + '</td></tr></table>';
+  }
+
+  function textToHtml(text) {
+    const out = [];
+    let titleSeen = 0, inRec = false, lastBlank = true;
+
+    text.split("\n").forEach(function(raw) {
+      const line = raw.replace(/\s+$/, "");
+      const trimmed = line.trim();
+
+      if (/^[=\-]{10,}$/.test(trimmed)) return;            // garis pemisah
+      if (trimmed === "") {
+        if (!lastBlank) out.push('<p style="margin:0;font-size:6pt;line-height:6pt;">&nbsp;</p>');
+        lastBlank = true;
+        return;
+      }
+      lastBlank = false;
+
+      const indent = line.length - line.replace(/^\s+/, "").length;
+      let m;
+
+      if (TITLE_RE.test(trimmed)) {
+        const brk = titleSeen > 0 ? ' style="page-break-before:always;"' : "";
+        titleSeen++;
+        out.push("<h1" + brk + ">" + esc(trimmed) + "</h1>");
+        inRec = false;
+      } else if (/^[IVX]+\.\s/.test(trimmed) && indent === 0) {
+        inRec = /REKOMENDASI/i.test(trimmed);
+        out.push("<h2>" + esc(trimmed) + "</h2>");
+      } else if (/^===\s*STORE:/.test(trimmed)) {
+        out.push("<h2>" + esc(trimmed) + "</h2>");
+      } else if (/^\d+\.\s/.test(trimmed) && indent === 0 && !inRec && trimmed.length < 90) {
+        out.push("<h3>" + esc(trimmed) + "</h3>");
+      } else if ((m = trimmed.match(/^(Store|Periode Audit|Status Finding|Cakupan Laporan)\s*:\s*(.*)$/))) {
+        out.push(metaRow(m[1], m[2]));
+      } else if ((m = trimmed.match(/^[-•]\s+(.*)$/))) {
+        const level = indent >= 5 ? 2 : 1;
+        out.push(bulletRow(level, level === 2 ? "&ndash;" : "&bull;", m[1]));
+      } else if (inRec && (m = trimmed.match(/^(\d+\.)\s+(.*)$/))) {
+        out.push(numberRow(m[1], m[2]));
+      } else {
+        out.push('<p style="margin:2px 0;text-align:justify;">' + esc(trimmed) + "</p>");
+      }
+    });
+    return out.join("\n");
+  }
+
+  function buildExportHtml() {
+    const text = document.getElementById("statementBox").value;
+    const title = document.getElementById("statementTitle").textContent;
+    return '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">' +
+      '<head><meta charset="utf-8"><title>' + esc(title) + "</title>" +
+      "<style>" +
+      "@page { size: 21cm 29.7cm; margin: 2cm 2.2cm; }" +
+      "body { font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; line-height: 1.45; color: #111827; text-align: justify; }" +
+      "p, td { font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; line-height: 1.45; text-align: justify; }" +
+      "h1 { font-family: Arial, Helvetica, sans-serif; font-size: 14pt; color: #1e3a8a; text-align: left; margin: 0 0 10px 0; padding-bottom: 6px; border-bottom: 2px solid #1e3a8a; }" +
+      "h2 { font-family: Arial, Helvetica, sans-serif; font-size: 11.5pt; color: #1e3a8a; text-align: left; margin: 16px 0 6px 0; padding-bottom: 2px; border-bottom: 1px solid #cbd5e1; }" +
+      "h3 { font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; color: #111827; text-align: left; margin: 10px 0 3px 0; }" +
+      "</style></head><body>" + textToHtml(text) + "</body></html>";
+  }
+
+  function exportWord() {
+    if (!document.getElementById("statementBox").value.trim()) return alert("Statement masih kosong.");
+    const html = buildExportHtml();
+    downloadBlob(new Blob(["\ufeff", html], { type: "application/msword" }), getFileBaseName() + ".doc");
+  }
+
+  function exportPdfFile() {
+    if (!document.getElementById("statementBox").value.trim()) return alert("Statement masih kosong.");
+    const btn = document.getElementById("btnPdf");
+    btn.disabled = true;
+    btn.textContent = "Membuat PDF...";
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        btn.disabled = false;
+        btn.textContent = "Export PDF";
+        const bin = atob(res.base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        downloadBlob(new Blob([bytes], { type: "application/pdf" }), res.name);
+      })
+      .withFailureHandler(function(err) {
+        btn.disabled = false;
+        btn.textContent = "Export PDF";
+        showStatus("Gagal membuat PDF: " + esc(err.message), "error");
+      })
+      .exportPdf(buildExportHtml(), getFileBaseName());
+  }
+
+  function formatRpClient(num) {
+    const n = Math.round(Number(num) || 0);
+    return "Rp " + n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  }
+</script>

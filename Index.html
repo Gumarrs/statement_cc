@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    :root {
+      --ink: #0f172a;
+      --text: #1e293b;
+      --muted: #64748b;
+      --line: #e2e8f0;
+      --line-strong: #cbd5e1;
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --brand: #1e3a8a;
+      --brand-2: #4338ca;
+      --brand-soft: #eef2ff;
+      --accent: #2563eb;
+      --teal: #0f766e;
+      --danger: #dc2626;
+      --success: #059669;
+      --radius: 14px;
+      --shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 8px 24px rgba(15, 23, 42, .06);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', Inter, Roboto, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ---------- Hero ---------- */
+    .hero {
+      background: linear-gradient(120deg, #172554 0%, var(--brand) 45%, var(--brand-2) 100%);
+      color: #fff;
+      padding: 34px 20px 78px;
+    }
+    .hero-inner { max-width: 1180px; margin: 0 auto; display: flex; justify-content: space-between; align-items: flex-end; gap: 20px; flex-wrap: wrap; }
+    .eyebrow { font-size: 11.5px; letter-spacing: .14em; text-transform: uppercase; color: #c7d2fe; font-weight: 700; margin-bottom: 8px; }
+    .hero h1 { margin: 0; font-size: 28px; line-height: 1.15; font-weight: 800; letter-spacing: -.01em; }
+    .hero p { margin: 8px 0 0; font-size: 13.5px; color: #dbe4ff; max-width: 620px; line-height: 1.5; }
+    .hero-chips { display: flex; flex-wrap: wrap; gap: 6px; max-width: 420px; justify-content: flex-end; }
+    .hero-chips span {
+      font-size: 11.5px; font-weight: 600; color: #e0e7ff;
+      background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .22);
+      padding: 4px 10px; border-radius: 999px;
+    }
+
+    .wrap { max-width: 1180px; margin: -52px auto 40px; padding: 0 20px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 22px;
+      margin-bottom: 18px;
+    }
+
+    /* ---------- Control panel ---------- */
+    .control-panel { display: grid; grid-template-columns: 1.15fr 1.45fr .9fr; gap: 0; padding: 0; overflow: hidden; }
+    .control-group { padding: 22px; }
+    .control-group + .control-group { border-left: 1px solid var(--line); }
+    .control-group.run { background: linear-gradient(180deg, #f8fafc, var(--brand-soft)); display: flex; flex-direction: column; }
+    .step-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-size: 12px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--brand); }
+    .step-no {
+      width: 22px; height: 22px; border-radius: 50%;
+      background: var(--brand); color: #fff; font-size: 12px;
+      display: inline-flex; align-items: center; justify-content: center; letter-spacing: 0;
+    }
+    .field-label { font-size: 11.5px; font-weight: 600; color: var(--muted); margin: 0 0 5px; display: block; }
+    .row { display: flex; gap: 8px; }
+    select, input[type="number"], input[type="text"] {
+      width: 100%;
+      padding: 9px 11px;
+      border: 1px solid var(--line-strong);
+      border-radius: 9px;
+      font-size: 13px;
+      background: #fff;
+      color: var(--ink);
+      transition: border-color .15s, box-shadow .15s;
+      font-family: inherit;
+    }
+    select:focus, input:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37, 99, 235, .15); }
+    .gap-top { margin-top: 12px; }
+
+    .week-presets { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 12px; }
+    .preset-btn {
+      background: #fff; border: 1px solid var(--line-strong); color: var(--brand);
+      padding: 8px 4px; border-radius: 9px; font-size: 12px; font-weight: 700; cursor: pointer;
+      line-height: 1.25; transition: all .15s; font-family: inherit;
+    }
+    .preset-btn small { display: block; font-weight: 500; color: var(--muted); font-size: 10.5px; }
+    .preset-btn:hover { border-color: var(--accent); background: var(--brand-soft); }
+    .preset-btn.active { background: var(--brand); color: #fff; border-color: var(--brand); box-shadow: 0 4px 12px rgba(30, 58, 138, .28); }
+    .preset-btn.active small { color: #c7d2fe; }
+    .date-range-inputs { display: flex; align-items: center; gap: 8px; }
+    .date-range-inputs span { font-size: 12px; color: var(--muted); font-weight: 600; }
+
+    .action-buttons { display: flex; flex-direction: column; gap: 10px; margin-top: auto; }
+    .run-hint { font-size: 12px; color: var(--muted); line-height: 1.5; margin: 0 0 14px; }
+    .btn-primary, .btn-secondary {
+      border: none; padding: 12px 14px; border-radius: 10px; font-weight: 700; font-size: 13px;
+      cursor: pointer; font-family: inherit; transition: transform .1s, box-shadow .15s, background .15s;
+    }
+    .btn-primary { background: linear-gradient(120deg, var(--brand), var(--brand-2)); color: #fff; box-shadow: 0 6px 16px rgba(67, 56, 202, .28); }
+    .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 8px 20px rgba(67, 56, 202, .36); }
+    .btn-secondary { background: #fff; color: var(--teal); border: 1.5px solid #99f6e4; }
+    .btn-secondary:hover { background: #f0fdfa; border-color: var(--teal); }
+    .btn-primary:disabled, .btn-secondary:disabled { opacity: .5; cursor: not-allowed; transform: none; box-shadow: none; }
+
+    /* ---------- Status ---------- */
+    .status-bar {
+      display: none; align-items: center; gap: 10px; flex-wrap: wrap;
+      padding: 12px 16px; border-radius: 12px; font-size: 13px; margin-bottom: 18px; border: 1px solid;
+    }
+    .status-bar b { font-weight: 700; }
+    .status-info { background: #eff6ff; border-color: #bfdbfe; color: #1e40af; }
+    .status-error { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+    .status-success { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
+    .status-info::before {
+      content: ""; width: 14px; height: 14px; border-radius: 50%;
+      border: 2px solid #93c5fd; border-top-color: #1d4ed8; animation: spin .8s linear infinite; flex: none;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .progress { flex-basis: 100%; height: 6px; background: #dbeafe; border-radius: 99px; overflow: hidden; }
+    .progress span { display: block; height: 100%; background: linear-gradient(90deg, #2563eb, #4f46e5); border-radius: 99px; transition: width .3s; }
+
+    /* ---------- Statement ---------- */
+    .statement-section { display: none; }
+    .statement-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; gap: 12px; flex-wrap: wrap; }
+    .statement-header h3 { margin: 0; font-size: 16px; color: var(--ink); font-weight: 800; }
+    .toolbar-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+    .btn-tool {
+      padding: 7px 13px; font-size: 12px; font-weight: 700; border-radius: 9px;
+      border: 1px solid var(--line-strong); background: #fff; color: var(--text); cursor: pointer;
+      font-family: inherit; transition: all .15s;
+    }
+    .btn-tool:hover { background: #f1f5f9; border-color: #94a3b8; }
+    .btn-tool:disabled { opacity: .55; cursor: not-allowed; }
+    .btn-pdf { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+    .btn-pdf:hover { background: #fee2e2; border-color: #fca5a5; }
+    .btn-word { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+    .btn-word:hover { background: #dbeafe; border-color: #93c5fd; }
+    textarea#statementBox {
+      width: 100%; height: 380px; padding: 16px 18px;
+      font-family: 'Cascadia Code', 'Consolas', 'Courier New', monospace; font-size: 12.8px; line-height: 1.6;
+      border: 1px solid var(--line-strong); border-radius: 12px; background: #fbfcfe; color: var(--ink);
+      resize: vertical;
+    }
+
+    /* Filter */
+    .filter-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      margin-top: 14px; padding: 12px 14px;
+      background: #f8fafc; border: 1px dashed var(--line-strong); border-radius: 12px;
+    }
+    .filter-title { font-size: 11.5px; font-weight: 800; color: var(--brand); text-transform: uppercase; letter-spacing: .06em; margin-right: 4px; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 6px; background: #fff; border: 1px solid var(--line-strong);
+      border-radius: 999px; padding: 5px 12px; font-size: 12px; font-weight: 700; color: var(--muted);
+      cursor: pointer; user-select: none; transition: all .15s;
+    }
+    .chip input { margin: 0; accent-color: var(--brand); }
+    .chip:hover { border-color: var(--accent); }
+    .chip:has(input:checked) { background: var(--brand-soft); border-color: #a5b4fc; color: var(--brand); }
+    .spacer { flex: 1; }
+    .filter-note { font-size: 11.5px; color: var(--muted); margin-top: 8px; line-height: 1.5; }
+
+    /* ---------- Evidence ---------- */
+    .section-title { margin: 0 0 14px; font-size: 14px; font-weight: 800; color: var(--ink); }
+    .section-title small { font-weight: 500; color: var(--muted); font-size: 12px; margin-left: 6px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 5px; background: #f1f5f9; border-radius: 12px; margin-bottom: 14px; }
+    .tab-btn {
+      padding: 8px 13px; border: none; background: transparent; border-radius: 9px;
+      font-size: 12px; font-weight: 700; cursor: pointer; color: var(--muted); font-family: inherit; transition: all .15s;
+    }
+    .tab-btn:hover { color: var(--ink); background: rgba(255, 255, 255, .7); }
+    .tab-btn.active { background: #fff; color: var(--brand); box-shadow: 0 1px 3px rgba(15, 23, 42, .12); }
+    .badge { background: #e2e8f0; color: var(--ink); padding: 1px 7px; border-radius: 99px; font-size: 11px; margin-left: 5px; font-weight: 800; }
+    .tab-btn.active .badge { background: var(--brand); color: #fff; }
+    .tab-pane { display: none; border: 1px solid var(--line); border-radius: 12px; overflow: auto; max-height: 480px; }
+    .tab-pane.active { display: block; }
+    table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 12.5px; }
+    th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { position: sticky; top: 0; background: #f8fafc; font-weight: 800; color: #334155; font-size: 11.5px; text-transform: uppercase; letter-spacing: .04em; z-index: 1; }
+    tbody tr:nth-child(even) td { background: #fbfcfe; }
+    tbody tr:hover td { background: var(--brand-soft); }
+    tbody tr:last-child td { border-bottom: none; }
+    tfoot td { border-top: 2px solid #fecaca; border-bottom: none; }
+    .text-danger { color: var(--danger); font-weight: 700; }
+    .empty-row { text-align: center; color: var(--muted); padding: 28px !important; background: #fff !important; }
+
+    @media (max-width: 900px) {
+      .control-panel { grid-template-columns: 1fr; }
+      .control-group + .control-group { border-left: none; border-top: 1px solid var(--line); }
+      .hero-chips { justify-content: flex-start; }
+      .hero h1 { font-size: 23px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="hero-inner">
+      <div>
+        <div class="eyebrow">Cost Control</div>
+        <h1>Statement Cost Control Generator</h1>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="card control-panel">
+      <!-- 1. Store & bulan -->
+      <div class="control-group">
+        <div class="step-head"><span class="step-no">1</span>Store &amp; Bulan</div>
+        <label class="field-label" for="storeSelect">Store</label>
+        <select id="storeSelect">
+          <option value="">Memuat daftar store...</option>
+        </select>
+        <div class="row gap-top">
+          <div style="width:38%;">
+            <label class="field-label" for="yearSelect">Tahun</label>
+            <select id="yearSelect" onchange="loadMonths()"></select>
+          </div>
+          <div style="flex:1;">
+            <label class="field-label" for="monthSelect">Bulan</label>
+            <select id="monthSelect"></select>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. Periode -->
+      <div class="control-group">
+        <div class="step-head"><span class="step-no">2</span>Periode</div>
+        <div class="week-presets">
+          <button type="button" class="preset-btn active" onclick="setWeekPreset(1, 7, 'Week 1', this)">Week 1<small>Tgl 1-7</small></button>
+          <button type="button" class="preset-btn" onclick="setWeekPreset(8, 14, 'Week 2', this)">Week 2<small>Tgl 8-14</small></button>
+          <button type="button" class="preset-btn" onclick="setWeekPreset(15, 21, 'Week 3', this)">Week 3<small>Tgl 15-21</small></button>
+          <button type="button" class="preset-btn" onclick="setWeekPreset(22, 31, 'Week 4', this)">Week 4<small>Tgl 22-31</small></button>
+          <button type="button" class="preset-btn" onclick="setWeekPreset(1, 31, 'Bulan', this)">Bulan<small>Tgl 1-31</small></button>
+        </div>
+        <label class="field-label">Atau atur rentang tanggal sendiri</label>
+        <div class="date-range-inputs">
+          <span>Tgl</span>
+          <input type="number" id="startDate" min="1" max="31" value="1" onchange="onManualDateChange()">
+          <span>s/d</span>
+          <input type="number" id="endDate" min="1" max="31" value="7" onchange="onManualDateChange()">
+        </div>
+      </div>
+
+      <!-- 3. Jalankan -->
+      <div class="control-group run">
+        <div class="step-head"><span class="step-no">3</span>Jalankan</div>
+        <p class="run-hint">Satu store untuk cek cepat dengan rincian data pendukung. Mode batch memproses semua store satu per satu.</p>
+        <div class="action-buttons">
+          <button type="button" id="btnSingle" class="btn-primary" onclick="runSingleStore()">Generate Statement (1 Store)</button>
+          <button type="button" id="btnBatch" class="btn-secondary" onclick="runAllStores()">Generate Semua Store (Batch)</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="statusBar" class="status-bar"></div>
+
+    <!-- Statement -->
+    <section id="statementSection" class="card statement-section">
+      <div class="statement-header">
+        <h3 id="statementTitle">Draft Statement Cost Control</h3>
+        <div class="toolbar-btns">
+          <button type="button" class="btn-tool" onclick="copyStatement()">Copy</button>
+          <button type="button" class="btn-tool" onclick="downloadTxt()">.TXT</button>
+          <button type="button" class="btn-tool btn-word" onclick="exportWord()">Export Word</button>
+          <button type="button" id="btnPdf" class="btn-tool btn-pdf" onclick="exportPdfFile()">Export PDF</button>
+        </div>
+      </div>
+      <textarea id="statementBox" placeholder="Hasil statement akan muncul di sini dan dapat langsung diedit..."></textarea>
+
+      <div class="filter-bar">
+        <span class="filter-title">Tampilkan di statement</span>
+        <label class="chip"><input type="checkbox" class="flt" value="inTito" checked onchange="onFilterChange(this)"> In, TITO</label>
+        <label class="chip"><input type="checkbox" class="flt" value="waste" checked onchange="onFilterChange(this)"> Waste</label>
+        <label class="chip"><input type="checkbox" class="flt" value="varpen" checked onchange="onFilterChange(this)"> <span id="varpenLabel">Variance + Penyusutan</span></label>
+        <label class="chip"><input type="checkbox" class="flt" value="kitchen" checked onchange="onFilterChange(this)"> Kitchen SO</label>
+        <label class="chip"><input type="checkbox" class="flt" value="finding" checked onchange="onFilterChange(this)"> Finding</label>
+        <span class="spacer"></span>
+        <button type="button" class="btn-tool" onclick="setFilterPreset('all')">Semua</button>
+        <button type="button" class="btn-tool" onclick="setFilterPreset('varpen')">Hanya Variance + Penyusutan</button>
+        <button type="button" class="btn-tool" onclick="setFilterPreset('variance')">Hanya Variance</button>
+        <button type="button" class="btn-tool" onclick="setFilterPreset('penyusutan')">Hanya Penyusutan</button>
+      </div>
+      <div class="filter-note">Filter menyusun ulang statement dan ikut menentukan isi export PDF/Word. Perubahan manual di kotak teks akan hilang jika filter diubah.</div>
+    </section>
+
+    <!-- Rincian data pendukung (single store) -->
+    <section id="evidenceSection" class="card" style="display:none;">
+      <h3 class="section-title">Rincian Data Pendukung<small>bukti temuan untuk statement di atas</small></h3>
+      <div class="tabs">
+        <button class="tab-btn active" data-key="inTito" onclick="openEvidenceTab('tabInTito', this)">In, TITO <span id="cntInTito" class="badge">0</span></button>
+        <button class="tab-btn" data-key="waste" onclick="openEvidenceTab('tabWaste', this)">Waste <span id="cntWaste" class="badge">0</span></button>
+        <button class="tab-btn" data-key="variance" onclick="openEvidenceTab('tabVariance', this)">Variance Usage <span id="cntVariance" class="badge">0</span></button>
+        <button class="tab-btn" data-key="penyusutan" onclick="openEvidenceTab('tabPenyusutan', this)">Penyusutan <span id="cntPenyusutan" class="badge">0</span></button>
+        <button class="tab-btn" data-key="kitchen" onclick="openEvidenceTab('tabKitchen', this)">Kitchen Supplies <span id="cntKitchen" class="badge">0</span></button>
+        <button class="tab-btn" data-key="finding" onclick="openEvidenceTab('tabRecap', this)">Finding <span id="cntRecap" class="badge">0</span></button>
+      </div>
+
+      <div id="tabInTito" class="tab-pane active">
+        <table><thead><tr><th>Tgl</th><th>Kategori</th><th>Sumber/Tujuan</th><th>Item</th><th>Qty / UOM</th><th>Status</th><th>Keterangan Temuan</th></tr></thead><tbody id="bodyInTito"></tbody></table>
+      </div>
+      <div id="tabWaste" class="tab-pane">
+        <table><thead><tr><th>Tgl</th><th>Kategori</th><th>Item</th><th>Qty / UOM</th><th>Remark</th><th>Status</th><th>Keterangan Temuan</th></tr></thead><tbody id="bodyWaste"></tbody></table>
+      </div>
+      <div id="tabVariance" class="tab-pane">
+        <table>
+          <thead>
+            <tr>
+              <th>Kategori</th><th>Item</th><th>Frekuensi 🔴</th><th>Tanggal Terjadi</th><th>Akumulasi Variance</th><th>Total Kerugian (Rp)</th>
+            </tr>
+          </thead>
+          <tbody id="bodyVariance"></tbody>
+          <tfoot id="footVariance"></tfoot>
+        </table>
+      </div>
+      <div id="tabPenyusutan" class="tab-pane">
+        <table><thead><tr><th>Item</th><th>Frekuensi 🔴</th><th>Tanggal Terjadi</th><th>Total Selisih Susut</th></tr></thead><tbody id="bodyPenyusutan"></tbody></table>
+      </div>
+      <div id="tabKitchen" class="tab-pane">
+        <table><thead><tr><th>Tgl</th><th>Item</th><th>Ending Stock</th><th>Usage</th><th>Anomali</th></tr></thead><tbody id="bodyKitchen"></tbody></table>
+      </div>
+      <div id="tabRecap" class="tab-pane">
+        <table><thead><tr><th>Data Date</th><th>Due Date</th><th>Finding Sheet</th><th>Klasifikasi</th><th>Item</th><th>Status</th><th>Follow Up</th></tr></thead><tbody id="bodyRecap"></tbody></table>
+      </div>
+    </section>
+  </main>
+
+  <?!= include('JavaScript'); ?>
+</body>
+</html>
