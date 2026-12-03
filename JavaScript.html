@@ -150,11 +150,21 @@
     document.getElementById("statementSection").style.display = "none";
     document.getElementById("evidenceSection").style.display = "none";
 
+    const t0 = Date.now();
+    // Jalan paralel dengan analisis store: memanaskan cache data Finding di server lain
+    google.script.run.withFailureHandler(function() {}).warmFindingCache(getYear(), getMonthIdx());
+
     google.script.run
       .withSuccessHandler(function(res) {
         setBusy(false);
         if (!res.success) { showStatus("Error: " + esc(res.error), "error"); return; }
-        showStatus("Berhasil menyusun Statement Cost Control untuk <b>" + esc(res.storeName) + "</b>.", "success");
+        const wall = Math.round((Date.now() - t0) / 100) / 10;
+        const T = res.timings || {};
+        console.log("Waktu proses (detik):", JSON.stringify(T), "| total di browser:", wall);
+        showStatus("Berhasil menyusun Statement Cost Control untuk <b>" + esc(res.storeName) + "</b> dalam <b>" + wall + " dtk</b>." +
+          '<br><span style="font-size:11.5px;">Rincian (dtk): cari file ' + (T.cariFile || 0) + ' | buka file ' + (T.bukaFile || 0) +
+          ' | In,TITO ' + (T.inTito || 0) + ' | Waste ' + (T.waste || 0) + ' | Variance ' + (T.variance || 0) +
+          ' | Penyusutan ' + (T.penyusutan || 0) + ' | Kitchen ' + (T.kitchen || 0) + ' | Finding ' + (T.finding || 0) + '</span>', "success");
         res.meta.mode = runMode;
         results = [res];
         document.getElementById("statementTitle").textContent = "Draft Statement - " + res.storeName + " (" + res.meta.periodLabel + ")";
@@ -174,6 +184,7 @@
   // EKSEKUSI BATCH (SEQUENTIAL AGAR ANTI TIMEOUT)
   // ==========================================================================
   let batchIdx = 0;
+  const BATCH_CONCURRENCY = 4;   // jumlah store yang diproses bersamaan (aman: 3-5)
 
   function runAllStores() {
     if (busy) return;
@@ -182,44 +193,66 @@
     if (!inp) return;
 
     if (storeList.length > 15 &&
-        !confirm("Batch akan memproses " + storeList.length + " store satu per satu dan bisa memakan beberapa menit. Lanjutkan?")) return;
+        !confirm("Batch akan memproses " + storeList.length + " store (" + BATCH_CONCURRENCY + " store sekaligus) dan bisa memakan beberapa menit. Lanjutkan?")) return;
 
     setBusy(true);
     batchIdx = 0;
-    results = [];
+    results = new Array(storeList.length);
     document.getElementById("statementSection").style.display = "none";
     document.getElementById("evidenceSection").style.display = "none";
-    processNextBatchStore(inp.startDate, inp.endDate, getPeriodLabel());
+    runBatchParallel(inp.startDate, inp.endDate, getPeriodLabel());
   }
 
-  function processNextBatchStore(startDate, endDate, periodLabel) {
-    if (batchIdx >= storeList.length) {
-      setBusy(false);
-      showStatus("Selesai menyusun Statement untuk seluruh <b>" + storeList.length + " Store</b>.", "success");
-      document.getElementById("statementTitle").textContent = "Kompilasi Statement " + storeList.length + " Store (" + periodLabel + ")";
-      document.getElementById("statementSection").style.display = "block";
-      renderStatement();
-      return;
+  // Proses paralel; hasil disimpan sesuai urutan daftar store (bukan urutan selesai).
+  // Store pertama dijalankan sendiri dulu agar cache Drive/Finding terisi, sisanya baru paralel.
+  function runBatchParallel(startDate, endDate, periodLabel) {
+    const total = storeList.length;
+    const monthFolderId = getMonthFolderId(), year = getYear(), monthIdx = getMonthIdx();
+    let next = 0, active = 0, done = 0;
+
+    function progress() {
+      const pct = Math.round((done / total) * 100);
+      showStatus("Memproses store... <b>" + done + "/" + total + "</b> selesai (" + BATCH_CONCURRENCY + " store sekaligus)" +
+        '<div class="progress"><span style="width:' + pct + '%"></span></div>', "info");
     }
 
-    const currentStore = storeList[batchIdx];
-    const pct = Math.round((batchIdx / storeList.length) * 100);
-    showStatus("Memproses <b>" + esc(currentStore) + "</b> (" + (batchIdx + 1) + "/" + storeList.length + " store)..." +
-      '<div class="progress"><span style="width:' + pct + '%"></span></div>', "info");
+    function finish() {
+      active--; done++;
+      progress();
+      if (done >= total) {
+        setBusy(false);
+        showStatus("Selesai menyusun Statement untuk seluruh <b>" + total + " Store</b>.", "success");
+        document.getElementById("statementTitle").textContent = "Kompilasi Statement " + total + " Store (" + periodLabel + ")";
+        document.getElementById("statementSection").style.display = "block";
+        renderStatement();
+      } else {
+        launch();
+      }
+    }
 
-    google.script.run
-      .withSuccessHandler(function(res) {
-        if (res.success) res.meta.mode = runMode;
-        results.push(res.success ? res : { success: false, storeName: currentStore, error: res.error });
-        batchIdx++;
-        processNextBatchStore(startDate, endDate, periodLabel);
-      })
-      .withFailureHandler(function(err) {
-        results.push({ success: false, storeName: currentStore, error: "ERROR SISTEM: " + err.message });
-        batchIdx++;
-        processNextBatchStore(startDate, endDate, periodLabel);
-      })
-      .generateWeeklyStatement(currentStore, startDate, endDate, periodLabel, getMonthFolderId(), getYear(), getMonthIdx());
+    function launch() {
+      const limit = done === 0 ? 1 : BATCH_CONCURRENCY;
+      while (active < limit && next < total) {
+        const idx = next++;
+        const currentStore = storeList[idx];
+        active++;
+        google.script.run
+          .withSuccessHandler(function(res) {
+            if (res.success) res.meta.mode = runMode;
+            results[idx] = res.success ? res : { success: false, storeName: currentStore, error: res.error };
+            finish();
+          })
+          .withFailureHandler(function(err) {
+            results[idx] = { success: false, storeName: currentStore, error: "ERROR SISTEM: " + err.message };
+            finish();
+          })
+          .generateWeeklyStatement(currentStore, startDate, endDate, periodLabel, monthFolderId, year, monthIdx);
+      }
+    }
+
+    google.script.run.withFailureHandler(function() {}).warmFindingCache(year, monthIdx);
+    progress();
+    launch();
   }
 
   // ==========================================================================
@@ -323,7 +356,7 @@
       selOps.forEach(function(k, i) {
         if (i > 0) L.push("");
         L.push((i + 1) + ". " + S[k].title);
-        S[k].lines.forEach(function(x) { L.push(x); });
+        S[k].lines.forEach(function(x) { L.push(x.replace(/\{n\}/g, String(i + 1))); });
       });
       L.push("");
     }
@@ -448,8 +481,17 @@
 
     fill("bodyPenyusutan", d.penyusutan, function(r) {
       return "<tr><td><b>" + esc(r.item) + '</b></td><td class="text-danger">' + r.redDays.length + "x</td><td>Tgl " + r.redDays.join(", ") +
-        "</td><td>" + r.totalShrinkageQty.toFixed(2) + " " + esc(r.uom) + "</td></tr>";
-    }, 4);
+        "</td><td>" + r.totalShrinkageQty.toFixed(2) + " " + esc(r.uom) + "</td><td>" + penLossHtml(r) + "</td></tr>";
+    }, 5);
+
+    const footPen = document.getElementById("footPenyusutan");
+    if (d.penyusutan && d.penyusutan.length > 0 && d.penyusutanTotals && d.penyusutanTotals.totalLossRp > 0) {
+      footPen.innerHTML = '<tr style="background:#fef2f2; font-weight:700;">' +
+        '<td colspan="4" style="text-align:right; color:#7f1d1d;">TOTAL ESTIMASI NILAI PENYUSUTAN</td>' +
+        '<td style="color:#dc2626; font-size:13.5px;">' + formatRpClient(d.penyusutanTotals.totalLossRp) + "</td></tr>";
+    } else {
+      footPen.innerHTML = "";
+    }
 
     fill("bodyKitchen", d.kitchen, function(r) {
       return "<tr><td>Tgl " + esc(r.date) + "</td><td><b>" + esc(r.item) + "</b></td><td>" + esc(r.endStock) + " " + esc(r.uom) +
@@ -461,6 +503,12 @@
       return "<tr><td>Tgl " + esc(r.date) + "</td><td>Tgl " + esc(r.dueDate) + "</td><td>" + esc(r.sheet) +
         "</td><td>" + esc(r.klasifikasi) + "</td><td><b>" + esc(r.item) + "</b></td><td" + cls + ">" + esc(r.status) + "</td><td>" + esc(r.followUp) + "</td></tr>";
     }, 7);
+  }
+
+  function penLossHtml(r) {
+    if (!r.priceFound) return '<span style="color:#94a3b8; font-size:11.5px;">Harga COGS tidak ditemukan</span>';
+    if (r.uomWarning) return '<span style="color:#b45309; font-size:11.5px;">Cek ' + esc(r.uomWarning) + " (@ " + esc(r.priceLabel) + ")</span>";
+    return '<span class="text-danger">' + formatRpClient(r.totalLossRp) + '</span><div style="font-size:11px; color:#64748b;">@ ' + esc(r.priceLabel) + "</div>";
   }
 
   // Tab evidence mengikuti filter statement
@@ -517,91 +565,241 @@
   // ==========================================================================
   // EXPORT WORD & PDF (memakai isi kotak teks saat ini, termasuk editan manual)
   // ==========================================================================
-  function bulletRow(level, mark, txt) {
-    const off = level >= 2 ? 36 : 14;
-    return '<table style="width:100%;border-collapse:collapse;margin:0 0 3px 0;"><tr>' +
-      '<td style="width:' + off + 'px;padding:0;"></td>' +
-      '<td style="width:14px;vertical-align:top;padding:0;">' + mark + '</td>' +
-      '<td style="vertical-align:top;text-align:justify;padding:0;">' + esc(txt) + '</td></tr></table>';
+  // ==========================================================================
+  // Tampilan PDF/Word = SAMA dengan kotak Draft Statement:
+  // font monospace, garis ==== / ----, susunan baris apa adanya (termasuk editan manual).
+  // Lampiran Variance & Penyusutan memakai gaya tabel "Rincian Data Pendukung".
+  // ==========================================================================
+  const MONO_FONT = "'Roboto Mono','JetBrains Mono',Consolas,'Courier New',monospace";
+  const CH = 5.4;                                  // lebar 1 karakter monospace 9pt (pt)
+  const C_NAVY = "#1e3a8a", C_INK = "#111827", C_SLATE = "#475569", C_LINE = "#94a3b8", C_TINT = "#e0e7ff", C_RED = "#dc2626";
+  const RULE66 = "==================================================================";
+
+  // ==========================================================================
+  // KOP SURAT + LOGO (pojok kanan atas)  --> GANTI NILAI DI BAWAH INI
+  // ==========================================================================
+  // Logo diambil otomatis dari folder Google Drive (lihat LOGO_FOLDER_ID di Code.gs).
+  // Bila logo belum ada / gagal dimuat, yang tampil hanya kotak placeholder "LOGO".
+  let LOGO_SRC = "", logoState = "idle";
+  const logoWaiters = [];
+  function loadLogo(cb) {
+    if (logoState === "done") { if (cb) cb(); return; }
+    if (cb) logoWaiters.push(cb);
+    if (logoState === "loading") return;
+    logoState = "loading";
+    const finishLogo = function(u) {
+      LOGO_SRC = u || ""; logoState = "done";
+      while (logoWaiters.length) { try { logoWaiters.shift()(); } catch (e) {} }
+    };
+    google.script.run.withSuccessHandler(finishLogo).withFailureHandler(function() { finishLogo(""); }).getLogoDataUri();
+  }
+  const LOGO_WIDTH_PX = 90;                       // lebar logo di kertas
+
+  // Hanya logo di pojok kanan atas (tanpa nama perusahaan & tanpa garis).
+  // forPdf=true -> pakai penanda @@LOGO@@ yang diganti server saat Export PDF.
+  function kopSurat(forPdf) {
+    let logo = "";
+    if (forPdf) logo = "@@LOGO@@";
+    else if (LOGO_SRC) logo = '<img src="' + LOGO_SRC + '" width="' + LOGO_WIDTH_PX + '" style="width:' + LOGO_WIDTH_PX + 'px;" alt="Logo"/>';
+    return '<table style="width:100%;border-collapse:collapse;margin:0 0 8px 0;"><tr>' +
+      '<td style="text-align:right;vertical-align:top;padding:0;">' + logo + '</td></tr></table>';
   }
 
-  function numberRow(num, txt) {
-    return '<table style="width:100%;border-collapse:collapse;margin:0 0 4px 0;"><tr>' +
-      '<td style="width:24px;vertical-align:top;padding:0;">' + esc(num) + '</td>' +
-      '<td style="vertical-align:top;text-align:justify;padding:0;">' + esc(txt) + '</td></tr></table>';
+  function isoFont(size, extra) {
+    return "font-family:" + MONO_FONT + ";font-size:" + (size || 9) + "pt;line-height:1.45;" + (extra || "");
+  }
+
+  // Baris tetap (tidak di-justify): garis pemisah, baris kosong
+  function monoLine(s, opt) {
+    opt = opt || {};
+    const t = esc(s).replace(/ /g, "&nbsp;");
+    return '<p style="margin:0;padding:0;' + isoFont(opt.size || 9, 'white-space:pre;' +
+      (opt.bold ? 'font-weight:bold;' : '') + (opt.color ? 'color:' + opt.color + ';' : '') +
+      (opt.brk ? 'page-break-before:always;' : '')) + '">' + (t || "&nbsp;") + '</p>';
+  }
+
+  // Baris dengan hanging indent + rata kiri-kanan (justify):  [indent][penanda][teks]
+  function hangRow(lead, marker, txt, opt) {
+    opt = opt || {};
+    const mw = marker ? (marker.length + 1) * CH : 0;
+    const st = isoFont(opt.size || 9, 'padding:0;vertical-align:top;');
+    return '<table style="width:100%;border-collapse:collapse;margin:' + (opt.margin || '0 0 3px 0') + ';"><tr>' +
+      (lead > 0 ? '<td style="width:' + (lead * CH) + 'pt;' + st + '"></td>' : '') +
+      (marker ? '<td style="width:' + mw + 'pt;' + st + 'color:' + (opt.mcolor || C_NAVY) + ';' + (opt.bold ? 'font-weight:bold;' : '') + '">' + esc(marker) + '</td>' : '') +
+      '<td style="' + st + 'text-align:' + (opt.align || 'justify') + ';' + (opt.bold ? 'font-weight:bold;' : '') +
+      (opt.color ? 'color:' + opt.color + ';' : 'color:' + C_INK + ';') + '">' + esc(txt) + '</td></tr></table>';
+  }
+
+  function sectionHead(txt) {
+    return '<p style="margin:14px 0 6px 0;padding:0 0 3px 0;border-bottom:1px dashed ' + C_LINE + ';' +
+      isoFont(10, 'font-weight:bold;color:' + C_NAVY + ';') + '">' + esc(txt) + '</p>';
   }
 
   function metaRow(label, value) {
-    return '<table style="width:100%;border-collapse:collapse;margin:0 0 2px 0;"><tr>' +
-      '<td style="width:105px;vertical-align:top;padding:0;"><b>' + esc(label) + '</b></td>' +
-      '<td style="width:10px;vertical-align:top;padding:0;">:</td>' +
-      '<td style="vertical-align:top;text-align:justify;padding:0;">' + esc(value) + '</td></tr></table>';
+    const st = isoFont(9, 'padding:0;vertical-align:top;');
+    return '<table style="width:100%;border-collapse:collapse;margin:0;"><tr>' +
+      '<td style="width:' + (16 * CH) + 'pt;' + st + 'font-weight:bold;color:' + C_NAVY + ';">' + esc(label) + '</td>' +
+      '<td style="width:' + (2 * CH) + 'pt;' + st + 'color:' + C_NAVY + ';">:</td>' +
+      '<td style="' + st + 'text-align:left;color:' + C_INK + ';">' + esc(value) + '</td></tr></table>';
   }
 
-  function textToHtml(text) {
-    const out = [];
-    let titleSeen = 0, inRec = false, lastBlank = true;
+  function lampiranHeading(txt, brk) {
+    return monoLine(RULE66, { brk: brk, color: C_NAVY }) +
+      monoLine(txt, { bold: true, size: 10, color: C_NAVY }) +
+      monoLine(RULE66, { color: C_NAVY }) + monoLine("");
+  }
 
-    text.split("\n").forEach(function(raw) {
-      const line = raw.replace(/\s+$/, "");
-      const trimmed = line.trim();
+  // ---- Tabel lampiran: border putus-putus (selaras dengan garis "- - - -" di atas) ----
+  const T_FONT = "font-family:Arial,Helvetica,sans-serif;";
+  const BD = "1px dashed " + C_LINE;
+  const TH = 'style="' + T_FONT + 'font-size:8pt;font-weight:bold;color:#ffffff;text-align:left;vertical-align:middle;padding:7px 6px;background:' + C_NAVY + ';border:' + BD + ';"';
+  function tdSt(zebra, extra) {
+    return 'style="' + T_FONT + 'font-size:8.5pt;color:#1f2937;text-align:left;vertical-align:top;padding:6px 6px;background:' +
+      (zebra ? '#f1f5f9' : '#ffffff') + ';border:' + BD + ';' + (extra || '') + '"';
+  }
+  const TOTAL_BG = 'background:' + C_TINT + ';color:' + C_NAVY + ';';
 
-      if (/^[=\-]{10,}$/.test(trimmed)) return;            // garis pemisah
-      if (trimmed === "") {
-        if (!lastBlank) out.push('<p style="margin:0;font-size:6pt;line-height:6pt;">&nbsp;</p>');
-        lastBlank = true;
-        return;
+  function pdfLossCell(r, zebra) {
+    if (!r.priceFound) return '<td ' + tdSt(zebra, 'color:#c2410c;') + '>Harga COGS tidak ditemukan</td>';
+    if (r.uomWarning) return '<td ' + tdSt(zebra, 'color:#c2410c;') + '>Cek ' + esc(r.uomWarning) + ' (@ ' + esc(r.priceLabel) + ')</td>';
+    return '<td ' + tdSt(zebra) + '><b style="color:' + C_RED + ';">' + formatRpClient(r.totalLossRp) + '</b><br/>' +
+      '<span style="font-size:7.5pt;color:#64748b;">@ ' + esc(r.priceLabel) + '</span></td>';
+  }
+
+  function thRow(cols) {
+    return '<tr>' + cols.map(function(c) { return '<th ' + TH.replace('padding:', 'width:' + c[1] + ';padding:') + '>' + c[0] + '</th>'; }).join("") + '</tr>';
+  }
+
+  function buildEvidenceHtml(r) {
+    if (!r || !r.success || !r.details) return "";
+    const f = lastFilters || getFilters();
+    const d = r.details;
+    const showVar = f.variance && d.variance && d.variance.length;
+    const showPen = f.penyusutan && d.penyusutan && d.penyusutan.length;
+    const DOT = '<span style="color:#fca5a5;">&#9679;</span>';
+    const TBL = '<table style="width:100%;border-collapse:collapse;border:1px dashed ' + C_NAVY + ';table-layout:fixed;">';
+    let h = "", first = true;
+
+    if (showVar) {
+      h += lampiranHeading("LAMPIRAN A. RINCIAN VARIANCE USAGE (ESTIMASI KERUGIAN)", true);
+      h += TBL + '<thead>' + thRow([["KATEGORI", "17%"], ["ITEM", "13%"], ["FREKUENSI " + DOT, "11%"], ["TANGGAL TERJADI", "23%"], ["AKUMULASI VARIANCE", "15%"], ["TOTAL KERUGIAN (RP)", "21%"]]) + '</thead><tbody>';
+      d.variance.forEach(function(x, i) {
+        const z = i % 2 === 1;
+        h += '<tr style="page-break-inside:avoid;"><td ' + tdSt(z) + '>' + esc(x.category) + '</td>' +
+          '<td ' + tdSt(z) + '><b>' + esc(x.item) + '</b></td>' +
+          '<td ' + tdSt(z) + '><b style="color:' + C_RED + ';">' + x.redDays.length + 'x</b></td>' +
+          '<td ' + tdSt(z) + '>Tgl ' + x.redDays.join(", ") + '</td>' +
+          '<td ' + tdSt(z) + '>' + x.totalVariance.toFixed(2) + ' ' + esc(x.uom) + '</td>' + pdfLossCell(x, z) + '</tr>';
+      });
+      if (d.varianceTotals) {
+        h += '<tr><td colspan="5" ' + tdSt(false, TOTAL_BG) + '><b>TOTAL ESTIMASI KERUGIAN VARIANCE USAGE</b> (Lebih Pakai: ' + formatRpClient(d.varianceTotals.overuseRp) +
+          ' | Selisih Sistem: ' + formatRpClient(d.varianceTotals.underuseRp) + ')</td>' +
+          '<td ' + tdSt(false, TOTAL_BG) + '><b style="color:' + C_RED + ';">' + formatRpClient(d.varianceTotals.totalLossRp) + '</b></td></tr>';
       }
-      lastBlank = false;
+      h += '</tbody></table>';
+      first = false;
+    }
 
+    if (showPen) {
+      if (!first) h += monoLine("") + monoLine("");
+      h += lampiranHeading((showVar ? "LAMPIRAN B" : "LAMPIRAN A") + ". RINCIAN PENYUSUTAN (ESTIMASI NILAI)", first);
+      h += TBL + '<thead>' + thRow([["ITEM", "20%"], ["FREKUENSI " + DOT, "12%"], ["TANGGAL TERJADI", "28%"], ["TOTAL SELISIH SUSUT", "18%"], ["ESTIMASI NILAI (RP)", "22%"]]) + '</thead><tbody>';
+      d.penyusutan.forEach(function(x, i) {
+        const z = i % 2 === 1;
+        h += '<tr style="page-break-inside:avoid;"><td ' + tdSt(z) + '><b>' + esc(x.item) + '</b></td>' +
+          '<td ' + tdSt(z) + '><b style="color:' + C_RED + ';">' + x.redDays.length + 'x</b></td>' +
+          '<td ' + tdSt(z) + '>Tgl ' + x.redDays.join(", ") + '</td>' +
+          '<td ' + tdSt(z) + '>' + x.totalShrinkageQty.toFixed(2) + ' ' + esc(x.uom) + '</td>' + pdfLossCell(x, z) + '</tr>';
+      });
+      if (d.penyusutanTotals && d.penyusutanTotals.totalLossRp > 0) {
+        h += '<tr><td colspan="4" ' + tdSt(false, TOTAL_BG) + '><b>TOTAL ESTIMASI NILAI PENYUSUTAN</b></td>' +
+          '<td ' + tdSt(false, TOTAL_BG) + '><b style="color:' + C_RED + ';">' + formatRpClient(d.penyusutanTotals.totalLossRp) + '</b></td></tr>';
+      }
+      h += '</tbody></table>';
+    }
+    return h;
+  }
+
+  function textToHtml(text, forPdf) {
+    const out = [];
+    const okResults = results.filter(function(r) { return r.success; });
+    const lines = text.split("\n").map(function(l) { return l.replace(/\s+$/, ""); });
+    const isRule = function(l) { return /^[=\-]{10,}$/.test(l.trim()); };
+
+    // Awal blok tiap store berikutnya (garis ==== di atas judul): cetak lampiran store sebelumnya + halaman baru
+    const startAt = {}, kopAt = {};
+    let titleCount = 0;
+    lines.forEach(function(l, i) {
+      if (TITLE_RE.test(l.trim())) {
+        titleCount++;
+        const b = (i > 0 && isRule(lines[i - 1])) ? i - 1 : i;
+        kopAt[b] = true;                       // kop surat + logo di awal setiap laporan store
+        if (titleCount > 1) startAt[b] = titleCount - 2;
+      }
+    });
+
+    let inRec = false;
+    lines.forEach(function(line, i) {
+      let brk = false;
+      if (Object.prototype.hasOwnProperty.call(startAt, i)) {
+        out.push(buildEvidenceHtml(okResults[startAt[i]]));
+        brk = true;
+      }
+      if (kopAt[i]) {
+        if (brk) { out.push('<p style="margin:0;padding:0;font-size:1pt;line-height:1pt;page-break-before:always;">&nbsp;</p>'); brk = false; }
+        out.push(kopSurat(forPdf));
+      }
+      const trimmed = line.trim();
       const indent = line.length - line.replace(/^\s+/, "").length;
       let m;
 
-      if (TITLE_RE.test(trimmed)) {
-        const brk = titleSeen > 0 ? ' style="page-break-before:always;"' : "";
-        titleSeen++;
-        out.push("<h1" + brk + ">" + esc(trimmed) + "</h1>");
+      if (trimmed === "") { out.push(monoLine("")); return; }
+
+      if (isRule(line)) {
+        out.push(monoLine(trimmed, { brk: brk, color: trimmed.charAt(0) === "=" ? C_NAVY : C_LINE }));
+      } else if (TITLE_RE.test(trimmed)) {
         inRec = false;
+        out.push(monoLine(trimmed, { bold: true, size: 11, color: C_NAVY }));
       } else if (/^[IVX]+\.\s/.test(trimmed) && indent === 0) {
         inRec = /REKOMENDASI/i.test(trimmed);
-        out.push("<h2>" + esc(trimmed) + "</h2>");
+        out.push(sectionHead(trimmed));
       } else if (/^===\s*STORE:/.test(trimmed)) {
-        out.push("<h2>" + esc(trimmed) + "</h2>");
-      } else if (/^\d+\.\s/.test(trimmed) && indent === 0 && !inRec && trimmed.length < 90) {
-        out.push("<h3>" + esc(trimmed) + "</h3>");
-      } else if ((m = trimmed.match(/^(Store|Periode Audit|Status Finding|Cakupan Laporan)\s*:\s*(.*)$/))) {
+        out.push(monoLine(trimmed, { bold: true, color: C_NAVY }));
+      } else if ((m = trimmed.match(/^(STORE|PERIODE AUDIT|STATUS FINDING|CAKUPAN LAPORAN)\s*:\s*(.*)$/i))) {
         out.push(metaRow(m[1], m[2]));
-      } else if ((m = trimmed.match(/^[-•]\s+(.*)$/))) {
-        const level = indent >= 5 ? 2 : 1;
-        out.push(bulletRow(level, level === 2 ? "&ndash;" : "&bull;", m[1]));
+      } else if (indent === 0 && !inRec && trimmed.length < 160 && (m = trimmed.match(/^(\d+\.)\s+(.*)$/))) {
+        out.push(hangRow(0, m[1], m[2], { bold: true, color: C_INK, mcolor: C_INK, margin: '9px 0 3px 0' }));
+      } else if (!inRec && (m = trimmed.match(/^(\d+\.\d+)\s+(.*)$/))) {
+        out.push(hangRow(indent, m[1], m[2], { bold: true, color: C_NAVY, mcolor: C_NAVY, margin: '5px 0 3px 0' }));
+      } else if ((m = trimmed.match(/^([-\u2022])\s+(.*)$/))) {
+        out.push(hangRow(indent, m[1], m[2]));
       } else if (inRec && (m = trimmed.match(/^(\d+\.)\s+(.*)$/))) {
-        out.push(numberRow(m[1], m[2]));
+        out.push(hangRow(indent, m[1], m[2], { margin: '0 0 4px 0' }));
       } else {
-        out.push('<p style="margin:2px 0;text-align:justify;">' + esc(trimmed) + "</p>");
+        out.push(hangRow(indent, "", trimmed, { margin: '0 0 3px 0' }));
       }
     });
+    if (titleCount > 0) out.push(buildEvidenceHtml(okResults[titleCount - 1]));
     return out.join("\n");
   }
 
-  function buildExportHtml() {
+  function buildExportHtml(forPdf) {
     const text = document.getElementById("statementBox").value;
     const title = document.getElementById("statementTitle").textContent;
     return '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">' +
       '<head><meta charset="utf-8"><title>' + esc(title) + "</title>" +
       "<style>" +
-      "@page { size: 21cm 29.7cm; margin: 2cm 2.2cm; }" +
-      "body { font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; line-height: 1.45; color: #111827; text-align: justify; }" +
-      "p, td { font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; line-height: 1.45; text-align: justify; }" +
-      "h1 { font-family: Arial, Helvetica, sans-serif; font-size: 14pt; color: #1e3a8a; text-align: left; margin: 0 0 10px 0; padding-bottom: 6px; border-bottom: 2px solid #1e3a8a; }" +
-      "h2 { font-family: Arial, Helvetica, sans-serif; font-size: 11.5pt; color: #1e3a8a; text-align: left; margin: 16px 0 6px 0; padding-bottom: 2px; border-bottom: 1px solid #cbd5e1; }" +
-      "h3 { font-family: Arial, Helvetica, sans-serif; font-size: 10.5pt; color: #111827; text-align: left; margin: 10px 0 3px 0; }" +
-      "</style></head><body>" + textToHtml(text) + "</body></html>";
+      "@page { size: 21cm 29.7cm; margin: 2cm; }" +
+      "body { font-family: " + MONO_FONT + "; font-size: 9pt; line-height: 1.45; color: " + C_INK + "; }" +
+      "</style></head><body>" + textToHtml(text, forPdf) + "</body></html>";
   }
 
   function exportWord() {
     if (!document.getElementById("statementBox").value.trim()) return alert("Statement masih kosong.");
-    const html = buildExportHtml();
-    downloadBlob(new Blob(["\ufeff", html], { type: "application/msword" }), getFileBaseName() + ".doc");
+    loadLogo(function() {
+      const html = buildExportHtml(false);
+      downloadBlob(new Blob(["\ufeff", html], { type: "application/msword" }), getFileBaseName() + ".doc");
+    });
   }
 
   function exportPdfFile() {
@@ -624,11 +822,362 @@
         btn.textContent = "Export PDF";
         showStatus("Gagal membuat PDF: " + esc(err.message), "error");
       })
-      .exportPdf(buildExportHtml(), getFileBaseName());
+      .exportPdf(buildExportHtml(true), getFileBaseName());
   }
 
   function formatRpClient(num) {
     const n = Math.round(Number(num) || 0);
     return "Rp " + n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
   }
+
+  // ==========================================================================
+  // PENGATURAN STORE (drawer)
+  // ==========================================================================
+  const ST_MAX_NAME = 40;
+  const ST_ICON_EDIT = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  const ST_ICON_DEL = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>';
+
+  let stDraft = [];          // salinan kerja daftar store
+  let stSaved = [];          // daftar yang sedang aktif di server
+  let stIsCustom = false;
+  let stMode = "list";       // "list" | "bulk"
+  let stQuery = "";
+  let stEdit = -1;           // indeks baris yang sedang diedit
+  let stCheck = null;        // hasil cek Drive: { NAMA: {ok, file} }
+  let stCheckLabel = "";
+  let stOnlyMissing = false;
+  let stLoaded = false;
+  let stSaving = false;
+  let stToastTimer = null;
+
+  function stNorm(s) {
+    return String(s === null || s === undefined ? "" : s).replace(/\s+/g, " ").trim().toUpperCase().substring(0, ST_MAX_NAME);
+  }
+
+  function stParse(text) {
+    const out = [], seen = {};
+    String(text || "").split(/[\n,;]+/).forEach(function(p) {
+      const n = stNorm(p);
+      if (n && !seen[n]) { seen[n] = true; out.push(n); }
+    });
+    return out;
+  }
+
+  function stCurrent() {
+    return stMode === "bulk" ? stParse(document.getElementById("stBulk").value) : stDraft;
+  }
+
+  function stDirty() {
+    return JSON.stringify(stCurrent()) !== JSON.stringify(stSaved);
+  }
+
+  function openSettings() {
+    document.getElementById("stBackdrop").classList.add("open");
+    const dr = document.getElementById("stDrawer");
+    dr.classList.add("open");
+    dr.setAttribute("aria-hidden", "false");
+    stCheck = null; stOnlyMissing = false; stQuery = ""; stEdit = -1; stLoaded = false;
+    document.getElementById("stSearch").value = "";
+    document.getElementById("stList").innerHTML = '<li class="st-empty">Memuat pengaturan...</li>';
+    document.getElementById("stSaveBtn").disabled = true;
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        stDraft = res.stores.slice();
+        stSaved = res.stores.slice();
+        stIsCustom = !!res.isCustom;
+        stLoaded = true;
+        stSetMode("list", true);
+        setTimeout(function() { document.getElementById("stAddInput").focus(); }, 280);
+      })
+      .withFailureHandler(function(err) {
+        closeSettings(true);
+        showStatus("Gagal memuat pengaturan: " + esc(err.message), "error");
+      })
+      .getSettings();
+  }
+
+  function closeSettings(force) {
+    if (!force && stLoaded && stDirty() && !confirm("Ada perubahan yang belum disimpan. Tutup tanpa menyimpan?")) return;
+    document.getElementById("stBackdrop").classList.remove("open");
+    const dr = document.getElementById("stDrawer");
+    dr.classList.remove("open");
+    dr.setAttribute("aria-hidden", "true");
+  }
+
+  document.addEventListener("keydown", function(e) {
+    if (e.key === "Escape" && document.getElementById("stDrawer").classList.contains("open") && stEdit < 0) closeSettings();
+  });
+
+  function stSetMode(mode, silent) {
+    if (mode === stMode && !silent) return;
+    if (stMode === "bulk" && mode === "list" && !silent) stDraft = stParse(document.getElementById("stBulk").value);
+    stMode = mode;
+    if (mode === "bulk") document.getElementById("stBulk").value = stDraft.join("\n");
+    stEdit = -1;
+    document.getElementById("stModeList").classList.toggle("active", mode === "list");
+    document.getElementById("stModeBulk").classList.toggle("active", mode === "bulk");
+    document.getElementById("stAddBar").style.display = mode === "list" ? "flex" : "none";
+    document.getElementById("stListWrap").style.display = mode === "list" ? "flex" : "none";
+    document.getElementById("stBulkWrap").style.display = mode === "bulk" ? "flex" : "none";
+    stRender();
+  }
+
+  function stRender() {
+    if (stMode === "bulk") { stBulkInput(); return; }
+
+    const q = stNorm(stQuery);
+    let html = "", shown = 0;
+    stDraft.forEach(function(name, i) {
+      const chk = stCheck && stCheck[name];
+      if (q && name.indexOf(q) === -1) return;
+      if (stOnlyMissing && !(chk && !chk.ok)) return;
+      shown++;
+
+      if (i === stEdit) {
+        html += '<li class="st-row"><span class="st-no">' + (i + 1) + '</span>' +
+          '<input id="stEditInput" class="st-edit" type="text" maxlength="' + ST_MAX_NAME + '" value="' + esc(name) + '" ' +
+          'onkeydown="stEditKey(event,' + i + ')" onblur="stCommitEdit(' + i + ')"></li>';
+        return;
+      }
+      const dot = chk ? (chk.ok ? "ok" : "bad") : "";
+      const tip = chk ? (chk.ok ? "File ditemukan: " + chk.file : "File 'DATA ANALYSIS - " + name + "' tidak ditemukan di folder bulan terpilih") : "";
+      html += '<li class="st-row"><span class="st-no">' + (i + 1) + '</span><span class="st-dot ' + dot + '" title="' + esc(tip) + '"></span>' +
+        '<span class="st-name" title="' + esc(tip) + '" ondblclick="stStartEdit(' + i + ')">' + esc(name) + '</span>' +
+        '<button type="button" class="st-ic" title="Ubah nama" onclick="stStartEdit(' + i + ')">' + ST_ICON_EDIT + '</button>' +
+        '<button type="button" class="st-ic st-del" title="Hapus" onclick="stRemove(' + i + ')">' + ST_ICON_DEL + '</button></li>';
+    });
+    if (!shown) {
+      html = '<li class="st-empty">' + (stDraft.length
+        ? (stOnlyMissing ? "Semua store punya file di folder bulan ini." : "Tidak ada store yang cocok dengan pencarian.")
+        : "Belum ada store. Tambahkan lewat kolom di atas.") + "</li>";
+    }
+    document.getElementById("stList").innerHTML = html;
+
+    // Ringkasan hasil cek Drive
+    const sm = document.getElementById("stSummary");
+    if (stCheck) {
+      let ok = 0, bad = 0;
+      stDraft.forEach(function(n) { const c = stCheck[n]; if (c) { if (c.ok) ok++; else bad++; } });
+      sm.style.display = "flex";
+      sm.innerHTML = '<span class="st-s ok">' + ok + ' file ditemukan</span><span class="st-s bad">' + bad + ' belum ada file</span>' +
+        (stCheckLabel ? '<span style="color:#94a3b8;">· ' + esc(stCheckLabel) + '</span>' : "") +
+        (bad ? '<button type="button" class="st-link" onclick="stToggleMissing()">' + (stOnlyMissing ? "Tampilkan semua" : "Hanya yang belum ada") + "</button>" : "");
+    } else {
+      sm.style.display = "none";
+    }
+
+    if (stEdit >= 0) {
+      const inp = document.getElementById("stEditInput");
+      if (inp) { inp.focus(); inp.select(); }
+    }
+    stRefreshFooter();
+  }
+
+  function stRefreshFooter() {
+    const dirty = stLoaded && stDirty();
+    const note = document.getElementById("stDirtyNote");
+    note.textContent = dirty ? "Ada perubahan yang belum disimpan" : (stIsCustom ? "Memakai daftar kustom" : "Memakai daftar bawaan (CONFIG.STORES)");
+    note.className = "st-note" + (dirty ? " dirty" : "");
+    document.getElementById("stSaveBtn").disabled = !dirty || stSaving;
+    document.getElementById("stCancelBtn").style.visibility = dirty ? "visible" : "hidden";
+    document.getElementById("stCount").textContent = stCurrent().length + " store";
+  }
+
+  function stBulkInput() {
+    document.getElementById("stBulkCount").textContent = stParse(document.getElementById("stBulk").value).length + " store terbaca";
+    stRefreshFooter();
+  }
+
+  function stOnSearch(v) { stQuery = v; stRender(); }
+  function stToggleMissing() { stOnlyMissing = !stOnlyMissing; stRender(); }
+
+  function stAddKey(e) {
+    if (e.key === "Enter") { e.preventDefault(); stAddFromInput(); }
+  }
+
+  function stAddFromInput() {
+    const inp = document.getElementById("stAddInput");
+    const names = stParse(inp.value);
+    if (!names.length) { inp.focus(); return; }
+    let added = 0, dup = 0;
+    names.forEach(function(n) {
+      if (stDraft.indexOf(n) > -1) dup++;
+      else { stDraft.push(n); added++; }
+    });
+    inp.value = "";
+    stQuery = ""; stOnlyMissing = false;
+    document.getElementById("stSearch").value = "";
+    stRender();
+    const ul = document.getElementById("stList");
+    ul.scrollTop = ul.scrollHeight;
+    if (added && !dup) stToast(added + " store ditambahkan.", "ok");
+    else if (added) stToast(added + " ditambahkan, " + dup + " sudah ada.", "warn");
+    else stToast("Store sudah ada di daftar.", "warn");
+    inp.focus();
+  }
+
+  function stStartEdit(i) { stEdit = i; stRender(); }
+
+  function stEditKey(e, i) {
+    if (e.key === "Enter") { e.preventDefault(); stCommitEdit(i); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); stEdit = -1; stRender(); }
+  }
+
+  function stCommitEdit(i) {
+    if (stEdit !== i) return;
+    const inp = document.getElementById("stEditInput");
+    const val = inp ? stNorm(inp.value) : stDraft[i];
+    stEdit = -1;
+    if (!val) { stRender(); return; }
+    if (stDraft.some(function(n, k) { return k !== i && n === val; })) {
+      stToast(val + " sudah ada di daftar.", "warn");
+      stRender();
+      return;
+    }
+    stDraft[i] = val;
+    stRender();
+  }
+
+  function stRemove(i) {
+    const name = stDraft[i];
+    stDraft.splice(i, 1);
+    stEdit = -1;
+    stRender();
+    stToast(name + " dihapus.", "", "Urungkan", function() {
+      stDraft.splice(Math.min(i, stDraft.length), 0, name);
+      stRender();
+    });
+  }
+
+  function stSort() {
+    stDraft.sort();
+    stEdit = -1;
+    stRender();
+  }
+
+  function stCancelChanges() {
+    stDraft = stSaved.slice();
+    stEdit = -1;
+    if (stMode === "bulk") document.getElementById("stBulk").value = stDraft.join("\n");
+    stRender();
+    stToast("Perubahan dibatalkan.", "");
+  }
+
+  function applyStoreList(list) {
+    const sel = document.getElementById("storeSelect");
+    const prev = sel.value;
+    storeList = list.slice();
+    sel.innerHTML = "";
+    storeList.forEach(function(st) {
+      const o = document.createElement("option");
+      o.value = st; o.textContent = st;
+      sel.appendChild(o);
+    });
+    if (prev && storeList.indexOf(prev) > -1) sel.value = prev;
+  }
+
+  function stSave() {
+    if (stSaving) return;
+    const list = stCurrent().slice();
+    if (!list.length) return stToast("Daftar store tidak boleh kosong.", "warn");
+    stSaving = true;
+    const btn = document.getElementById("stSaveBtn");
+    btn.disabled = true; btn.textContent = "Menyimpan...";
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        stSaving = false; btn.textContent = "Simpan";
+        stDraft = res.stores.slice(); stSaved = res.stores.slice(); stIsCustom = true;
+        if (stMode === "bulk") document.getElementById("stBulk").value = stDraft.join("\n");
+        applyStoreList(stSaved);
+        stRender();
+        stToast("Tersimpan: " + stSaved.length + " store aktif.", "ok");
+      })
+      .withFailureHandler(function(err) {
+        stSaving = false; btn.textContent = "Simpan";
+        stRefreshFooter();
+        stToast("Gagal menyimpan: " + err.message, "error");
+      })
+      .saveStores(list);
+  }
+
+  function stResetDefault() {
+    if (!confirm("Kembalikan daftar store ke default (CONFIG.STORES di kode)? Daftar kustom akan dihapus.")) return;
+    google.script.run
+      .withSuccessHandler(function(res) {
+        stDraft = res.stores.slice(); stSaved = res.stores.slice(); stIsCustom = false;
+        stCheck = null; stOnlyMissing = false;
+        if (stMode === "bulk") document.getElementById("stBulk").value = stDraft.join("\n");
+        applyStoreList(stSaved);
+        stRender();
+        stToast("Dikembalikan ke daftar bawaan (" + stSaved.length + " store).", "ok");
+      })
+      .withFailureHandler(function(err) { stToast("Gagal mengembalikan: " + err.message, "error"); })
+      .resetStores();
+  }
+
+  function stValidate() {
+    const mf = getMonthFolderId();
+    if (!mf) return stToast("Pilih tahun dan bulan di halaman utama dulu.", "warn");
+    if (stMode === "bulk") stSetMode("list");
+    const btn = document.getElementById("stCheckBtn");
+    btn.disabled = true; btn.textContent = "Memeriksa...";
+    const ms = document.getElementById("monthSelect");
+    const label = (ms.options[ms.selectedIndex] ? ms.options[ms.selectedIndex].text : "") + " " + getYear();
+
+    google.script.run
+      .withSuccessHandler(function(rows) {
+        btn.disabled = false; btn.textContent = "Cek file Drive";
+        stCheck = {};
+        rows.forEach(function(r) { stCheck[r.name] = r; });
+        stCheckLabel = label;
+        stOnlyMissing = false;
+        stRender();
+      })
+      .withFailureHandler(function(err) {
+        btn.disabled = false; btn.textContent = "Cek file Drive";
+        stToast("Gagal memeriksa Drive: " + err.message, "error");
+      })
+      .validateStores(mf, stDraft);
+  }
+
+  // Salin daftar sebagai blok kode untuk ditempel ke CONFIG.STORES di Code.gs
+  function stCopyCode() {
+    const list = stCurrent();
+    if (!list.length) return stToast("Daftar masih kosong.", "warn");
+    const rows = [];
+    for (let i = 0; i < list.length; i += 5) {
+      rows.push("    " + list.slice(i, i + 5).map(function(n) { return '"' + n.replace(/"/g, '\\"') + '"'; }).join(", "));
+    }
+    const code = "STORES: [\n" + rows.join(",\n") + "\n  ]";
+    const ta = document.createElement("textarea");
+    ta.value = code;
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) {}
+    ta.remove();
+    stToast(ok ? "Kode STORES disalin. Tempel ke CONFIG di Code.gs." : "Gagal menyalin otomatis.", ok ? "ok" : "error");
+  }
+
+  function stToast(msg, type, actionLabel, actionFn) {
+    const t = document.getElementById("stToast");
+    t.className = "st-toast show " + (type || "");
+    t.textContent = "";
+    const sp = document.createElement("span");
+    sp.textContent = msg;
+    t.appendChild(sp);
+    if (actionLabel) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = actionLabel;
+      b.onclick = function() { actionFn(); t.className = "st-toast"; };
+      t.appendChild(b);
+    }
+    clearTimeout(stToastTimer);
+    stToastTimer = setTimeout(function() { t.className = "st-toast"; }, actionLabel ? 6000 : 3200);
+  }
+
 </script>

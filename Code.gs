@@ -1,22 +1,25 @@
 /**
  * ============================================================================
  * STATEMENT COST CONTROL GENERATOR
- * Sumber data : Folder Google Drive (Tahun > Bulan > DATA ANALYSIS - <STORE>)
+ * Sumber data : Folder Google Drive (Tahun > Bulan > file spreadsheet yang namanya memuat nama STORE)
  * Sumber finding : Folder Finding (Tahun > "2026 - November"), sheet sesuai CONFIG.FINDING_SHEETS
  * ============================================================================
  */
 
 const CONFIG = {
-  // Folder data analysis: root > 2025 / 2026 > "2026 - Januari" > "DATA ANALYSIS - <STORE>"
+  // Folder data analysis: root > 2025 / 2026 > "2026 - Januari" > file spreadsheet per store
+  // Nama file TIDAK perlu memakai prefix tertentu: cukup memuat nama store (huruf besar/kecil bebas).
   ROOT_FOLDER_ID: "1d6SIwk4rwlt5YeaQO-AVJEeni0y6Z3YB",
-  FILE_PREFIX: "DATA ANALYSIS - ",
 
   // Folder finding: root > 2026 > file spreadsheet "2026 - November"
   FINDING_ROOT_FOLDER_ID: "1nSNdRVzE58lvDUgxU0iDFVWhW3DaUI-v",
   FINDING_SHEETS: ["REGION 1", "REGION 2"],
 
-  // Daftar store (HURUF BESAR). Ejaan harus sama dengan nama di file "DATA ANALYSIS - <STORE>"
-  // dan dengan kolom STORE di file finding. Link per store tidak diperlukan lagi.
+  // Daftar store BAWAAN (HURUF BESAR). Ejaan harus sama dengan nama store di nama file spreadsheet
+  // dan dengan kolom STORE di file finding. Daftar aktif bisa diubah lewat menu Pengaturan di web app
+  // (disimpan di Script Properties). Daftar ini dipakai saat belum ada pengaturan atau saat "Kembalikan default".
+  // CATATAN: store yang namanya saling mengandung (mis. CIKARANG & MEGA CIKARANG, KARAWANG & KARAWANG KOSAMBI)
+  // harus didaftarkan berpasangan agar file tidak salah terbaca.
   STORES: [
     "HARAPAN INDAH", "JELAMBAR", "PONDOK UNGU", "GRAND WISATA", "RA KARTINI",
     "PETUKANGAN", "KALIDERES", "GREEN VILLE", "PEKAYON", "JATIASIH",
@@ -55,7 +58,86 @@ function include(filename) {
  * ============================================================================
  */
 function getStoreList() {
-  return CONFIG.STORES;
+  return getActiveStores_();
+}
+
+/**
+ * ============================================================================
+ * PENGATURAN STORE
+ * CONFIG.STORES = daftar bawaan (konstanta di kode, tidak bisa diubah saat runtime).
+ * Daftar yang diinput lewat menu Pengaturan disimpan di Script Properties dan, bila ada,
+ * dipakai menggantikan daftar bawaan.
+ * ============================================================================
+ */
+const SETTINGS_STORES_KEY = "STORES_JSON";
+const SETTINGS_MAX_STORES = 300;
+const SETTINGS_MAX_NAME = 40;
+const SETTINGS_MAX_JSON = 8500;   // batas aman nilai Script Properties (9 KB)
+
+function cleanStoreName_(s) {
+  return String(s === null || s === undefined ? "" : s).replace(/\s+/g, " ").trim().toUpperCase().substring(0, SETTINGS_MAX_NAME);
+}
+
+function cleanStoreList_(list) {
+  const out = [];
+  const seen = {};
+  (Array.isArray(list) ? list : []).forEach(function(raw) {
+    const nm = cleanStoreName_(raw);
+    if (!nm || seen[nm]) return;
+    seen[nm] = true;
+    out.push(nm);
+  });
+  return out;
+}
+
+function getCustomStores_() {
+  const raw = PropertiesService.getScriptProperties().getProperty(SETTINGS_STORES_KEY);
+  if (!raw) return null;
+  try {
+    const list = cleanStoreList_(JSON.parse(raw));
+    return list.length ? list : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// Daftar store yang dipakai aplikasi: kustom (jika ada), kalau tidak, bawaan
+function getActiveStores_() {
+  return getCustomStores_() || cleanStoreList_(CONFIG.STORES);
+}
+
+function getSettings() {
+  const custom = getCustomStores_();
+  return {
+    stores: custom || cleanStoreList_(CONFIG.STORES),
+    defaults: cleanStoreList_(CONFIG.STORES),
+    isCustom: !!custom
+  };
+}
+
+function saveStores(list) {
+  const clean = cleanStoreList_(list);
+  if (clean.length === 0) throw new Error("Daftar store tidak boleh kosong.");
+  if (clean.length > SETTINGS_MAX_STORES) throw new Error("Maksimal " + SETTINGS_MAX_STORES + " store.");
+  const json = JSON.stringify(clean);
+  if (json.length > SETTINGS_MAX_JSON) throw new Error("Daftar terlalu panjang untuk disimpan. Kurangi jumlah store atau panjang nama.");
+  PropertiesService.getScriptProperties().setProperty(SETTINGS_STORES_KEY, json);
+  return { stores: clean, isCustom: true };
+}
+
+function resetStores() {
+  PropertiesService.getScriptProperties().deleteProperty(SETTINGS_STORES_KEY);
+  return { stores: cleanStoreList_(CONFIG.STORES), isCustom: false };
+}
+
+// Cek apakah tiap store punya file spreadsheet yang namanya memuat nama store di folder bulan terpilih
+function validateStores(monthFolderId, list) {
+  if (!monthFolderId) throw new Error("Pilih tahun dan bulan di halaman utama terlebih dahulu.");
+  const map = getMonthFileMap_(monthFolderId, true);
+  return cleanStoreList_(list).map(function(nm) {
+    const hit = findStoreFileInMap_(map, nm);
+    return { name: nm, ok: !!hit, file: hit ? hit.name : "" };
+  });
 }
 
 function norm_(s) {
@@ -100,7 +182,7 @@ function getMonthList(year) {
 // Peta semua Google Sheet di folder bulan (cache 10 menit)
 function getMonthFileMap_(monthFolderId, forceRefresh) {
   const cache = CacheService.getScriptCache();
-  const key = "MF_" + monthFolderId;
+  const key = "MF2_" + monthFolderId;
   if (!forceRefresh) {
     const hit = cache.get(key);
     if (hit) return JSON.parse(hit);
@@ -109,27 +191,53 @@ function getMonthFileMap_(monthFolderId, forceRefresh) {
   const it = DriveApp.getFolderById(monthFolderId).getFilesByType(MimeType.GOOGLE_SHEETS);
   while (it.hasNext()) {
     const f = it.next();
-    map[norm_(f.getName())] = { id: f.getId(), name: f.getName() };
+    map[norm_(f.getName())] = { id: f.getId(), name: f.getName(), updated: f.getLastUpdated().getTime() };
   }
   try { cache.put(key, JSON.stringify(map), 600); } catch (e) {}
   return map;
 }
 
+// Cari file store berdasarkan nama store yang terkandung di nama file (tanpa peduli prefix / huruf besar-kecil).
+// Nama store dicocokkan sebagai kata utuh. Jika file juga memuat nama store lain yang LEBIH PANJANG
+// dan mengandung nama ini (mis. KARAWANG vs KARAWANG KOSAMBI), file itu dianggap milik store yang lebih panjang.
+// Bila masih ada beberapa kandidat: pilih yang kata tambahannya paling sedikit, lalu yang paling baru diubah.
+function findStoreFileInMap_(map, storeName) {
+  const target = norm_(storeName);
+  if (!target) return null;
+  const tPad = " " + target + " ";
+  const longer = getActiveStores_().map(norm_).filter(function(s) {
+    return s.length > target.length && (" " + s + " ").indexOf(tPad) > -1;
+  });
+  const tWords = target.split(" ").length;
+
+  let best = null, bestExtra = 999;
+  Object.keys(map).forEach(function(k) {
+    const padded = " " + k + " ";
+    if (padded.indexOf(tPad) === -1) return;
+    for (let i = 0; i < longer.length; i++) {
+      if (padded.indexOf(" " + longer[i] + " ") > -1) return;   // milik store yang lebih panjang
+    }
+    const extra = k.split(" ").length - tWords;                 // jumlah kata selain nama store
+    const e = map[k];
+    if (!best || extra < bestExtra || (extra === bestExtra && (e.updated || 0) > (best.updated || 0))) {
+      best = e; bestExtra = extra;
+    }
+  });
+  return best;
+}
+
 function resolveStoreFile_(storeName, monthFolderId) {
   const map = getMonthFileMap_(monthFolderId, false);
-  const hit = map[norm_(CONFIG.FILE_PREFIX + storeName)];
+  const hit = findStoreFileInMap_(map, storeName);
   if (!hit) {
     const names = Object.keys(map).map(function(k) { return map[k].name; });
-    throw new Error("File '" + CONFIG.FILE_PREFIX + storeName + "' tidak ada di folder bulan ini. File yang ada: " +
+    throw new Error("Tidak ada file spreadsheet yang namanya memuat '" + storeName + "' di folder bulan ini. File yang ada: " +
                     (names.join(", ") || "(folder kosong)"));
   }
   return hit;
 }
 
 // File finding: root finding > folder tahun > file "2026 - November"
-// - Hanya Google Sheets yang dipakai; file .xlsx dengan nama sama diabaikan.
-// - Dicari di semua folder bernama <tahun>, lalu (jika belum ketemu) di seluruh subfolder root Finding.
-// - Jika ada beberapa Google Sheets untuk bulan yang sama, dipakai yang terakhir diubah.
 function collectFindingCandidates_(folder, year, monthIdx, recursive, sheets, xlsx, depth) {
   const it = folder.getFiles();
   while (it.hasNext()) {
@@ -148,6 +256,17 @@ function collectFindingCandidates_(folder, year, monthIdx, recursive, sheets, xl
 }
 
 function resolveFindingFile_(year, monthIdx) {
+  // Cache 10 menit: sebelumnya folder Drive dijelajahi ulang untuk SETIAP store
+  const cache = CacheService.getScriptCache();
+  const ckey = "FF_" + year + "_" + monthIdx;
+  const chit = cache.get(ckey);
+  if (chit) { try { return JSON.parse(chit); } catch (e) {} }
+  const found = resolveFindingFileUncached_(year, monthIdx);
+  try { cache.put(ckey, JSON.stringify(found), 600); } catch (e) {}
+  return found;
+}
+
+function resolveFindingFileUncached_(year, monthIdx) {
   const root = DriveApp.getFolderById(CONFIG.FINDING_ROOT_FOLDER_ID);
   const sheets = [];
   const xlsx = [];
@@ -169,6 +288,63 @@ function resolveFindingFile_(year, monthIdx) {
   return { id: sheets[0].getId(), name: sheets[0].getName() };
 }
 
+/**
+ * ============================================================================
+ * LOGO KOP SURAT (diambil dari folder Google Drive)
+ * ============================================================================
+ * Taruh file logo (PNG/JPG) di folder Drive di bawah ini. Nama file yang diawali "logo"
+ * diprioritaskan; bila tidak ada, dipakai gambar pertama di folder. Ganti logo = ganti file
+ * di folder (perubahan terbaca maks. 6 jam karena cache). Disarankan ukuran < 100 KB.
+ */
+const LOGO_FOLDER_ID = "1hBk4y9QBeW9YkpbPK-pogoH3AZki7Qib";
+
+// ID file logo disimpan di cache (6 jam) agar folder Drive tidak ditelusuri berulang
+function getLogoFile_() {
+  const cache = CacheService.getScriptCache();
+  const fid = cache.get("LOGO_FID");
+  if (fid) { try { return DriveApp.getFileById(fid); } catch (e) {} }
+
+  const it = DriveApp.getFolderById(LOGO_FOLDER_ID).getFiles();
+  let pick = null;
+  while (it.hasNext()) {
+    const f = it.next();
+    if (String(f.getMimeType()).indexOf("image/") !== 0) continue;
+    if (/^logo/i.test(f.getName())) { pick = f; break; }
+    if (!pick) pick = f;
+  }
+  if (pick) { try { cache.put("LOGO_FID", pick.getId(), 21600); } catch (e) {} }
+  return pick;
+}
+
+function getLogoDataUri() {
+  try {
+    const cache = CacheService.getScriptCache();
+    const hit = cacheGetBig_(cache, "LOGO_URI");
+    if (hit) return hit;
+
+    const f = getLogoFile_();
+    if (!f) return "";
+    const blob = f.getBlob();
+    const uri = "data:" + blob.getContentType() + ";base64," + Utilities.base64Encode(blob.getBytes());
+    cachePutBig_(cache, "LOGO_URI", uri, 21600);   // cache 6 jam
+    return uri;
+  } catch (e) {
+    return "";   // logo gagal dimuat -> laporan tetap jadi tanpa logo
+  }
+}
+
+// Dipanggil paralel dari browser agar data Finding sudah ada di cache saat analisis store selesai
+function warmFindingCache(year, monthIdx) {
+  try {
+    // Selalu ambil data Finding TERBARU: hapus cache lama dulu, lalu isi ulang.
+    // (Analisis store membaca cache ini di akhir; bila belum terisi, ia membaca file Finding sendiri.)
+    const ff = resolveFindingFile_(Number(year), Number(monthIdx));
+    CacheService.getScriptCache().remove("FD2_" + ff.id);
+    getFindingRows_(Number(year), Number(monthIdx));
+    return true;
+  } catch (e) { return false; }
+}
+
 function refreshFileIndex(monthFolderId) {
   getMonthFileMap_(monthFolderId, true);
   return true;
@@ -181,7 +357,7 @@ function testResolve() {
   const months = getMonthList(years[0]);
   Logger.log("Bulan: " + JSON.stringify(months));
   if (!months.length) return;
-  CONFIG.STORES.forEach(function(s) {
+  getActiveStores_().forEach(function(s) {
     try { Logger.log("OK    " + s + " -> " + resolveStoreFile_(s, months[0].id).name); }
     catch (e) { Logger.log("GAGAL " + s + " -> " + e.message); }
   });
@@ -203,15 +379,20 @@ function generateWeeklyStatement(storeName, startDate, endDate, periodLabel, mon
     }
     if (!monthFolderId) throw new Error("Folder bulan belum dipilih.");
 
-    const file = resolveStoreFile_(storeName, monthFolderId);
-    const storeSs = SpreadsheetApp.openById(file.id);
+    const T = {}; let t0 = Date.now(); const T0 = t0;
+    const lap = function(k) { const n = Date.now(); T[k] = Math.round((n - t0) / 100) / 10; t0 = n; };
 
-    const inTitoData = analyzeInTito(storeSs, startDay, endDay);
-    const wasteData = analyzeWasteManagement(storeSs, startDay, endDay);
-    const varianceData = analyzeVarianceUsage(storeSs, startDay, endDay, inTitoData.priceMap);
-    const penyusutanData = analyzePenyusutan(storeSs, startDay, endDay);
-    const kitchenData = analyzeKitchenSupplies(storeSs, startDay, endDay);
-    const openFindings = getStoreFindings(storeName, Number(year), Number(monthIdx), startDay, endDay);
+    const file = resolveStoreFile_(storeName, monthFolderId);
+    lap("cariFile");
+    const storeSs = SpreadsheetApp.openById(file.id);
+    lap("bukaFile");
+
+    const inTitoData = analyzeInTito(storeSs, startDay, endDay); lap("inTito");
+    const wasteData = analyzeWasteManagement(storeSs, startDay, endDay); lap("waste");
+    const varianceData = analyzeVarianceUsage(storeSs, startDay, endDay, inTitoData.priceMap); lap("variance");
+    const penyusutanData = analyzePenyusutan(storeSs, startDay, endDay, inTitoData.priceMap); lap("penyusutan");
+    const kitchenData = analyzeKitchenSupplies(storeSs, startDay, endDay); lap("kitchen");
+    const openFindings = getStoreFindings(storeName, Number(year), Number(monthIdx), startDay, endDay); lap("finding");
 
     const built = buildSections_({
       inTito: inTitoData,
@@ -222,9 +403,11 @@ function generateWeeklyStatement(storeName, startDate, endDate, periodLabel, mon
       openFindings: openFindings
     });
 
+    T.total = Math.round((Date.now() - T0) / 100) / 10;
     return {
       success: true,
       storeName: storeName,
+      timings: T,
       meta: {
         storeName: storeName,
         periodLabel: periodLabel || ("Tgl " + startDay + " - " + endDay),
@@ -244,6 +427,7 @@ function generateWeeklyStatement(storeName, startDate, endDate, periodLabel, mon
           underuseRp: varianceData.grandUnderuseRp
         },
         penyusutan: penyusutanData.summaryItems,
+        penyusutanTotals: { totalLossRp: penyusutanData.grandTotalLossRp },
         kitchen: kitchenData.issues,
         finding: openFindings.items,
         findingStats: {
@@ -355,6 +539,15 @@ function analyzeWasteManagement(ss, startDay, endDay) {
     const info = String(data[i][8] || "").trim();
 
     if (!item) continue;
+
+    // Abaikan Lemon Infused Water (baik tercatat di kolom Kategori maupun kolom Item)
+    const katNorm = normalizeItemPriceKey(kategori);
+    const itemNorm = normalizeItemPriceKey(item);
+    const isLemonInfused =
+      itemNorm.indexOf("LEMON INFUSED WATER") > -1 ||
+      (katNorm.indexOf("INFUSED WATER") > -1 && (katNorm.indexOf("LEMON") > -1 || itemNorm.indexOf("LEMON") > -1));
+    if (isLemonInfused) continue;
+
     result.totalEntries++;
     result.remarkSummary[remark] = (result.remarkSummary[remark] || 0) + 1;
 
@@ -392,7 +585,7 @@ function analyzeVarianceUsage(ss, startDay, endDay, priceMap) {
   const result = { summaryItems: [], grandTotalLossRp: 0, grandOveruseRp: 0, grandUnderuseRp: 0 };
   if (!sheet) return result;
 
-  const data = sheet.getDataRange().getValues();
+  const data = getWideValues_(sheet, 3, 4 + (startDay - 1) * 5, 8 + (endDay - 1) * 5);
   const itemMap = {};
   let currentCategory = "";
 
@@ -476,12 +669,12 @@ function analyzeVarianceUsage(ss, startDay, endDay, priceMap) {
  * 4. PENYUSUTAN
  * ============================================================================
  */
-function analyzePenyusutan(ss, startDay, endDay) {
+function analyzePenyusutan(ss, startDay, endDay, priceMap) {
   const sheet = getSheetCaseInsensitive(ss, "Penyusutan");
-  const result = { summaryItems: [] };
+  const result = { summaryItems: [], grandTotalLossRp: 0 };
   if (!sheet) return result;
 
-  const data = sheet.getDataRange().getValues();
+  const data = getWideValues_(sheet, 3, 6 + (startDay - 1) * 5, 8 + (endDay - 1) * 5);
   const itemMap = {};
 
   for (let r = 2; r < data.length; r++) {
@@ -506,16 +699,35 @@ function analyzePenyusutan(ss, startDay, endDay) {
 
       if (isRed && varQty !== null) {
         if (!itemMap[itemName]) {
-          itemMap[itemName] = { item: itemName, uom: uom, redDays: [], totalShrinkageQty: 0 };
+          const priceInfo = lookupItemPrice(itemName, "BUAH POTONG", priceMap || {});
+          itemMap[itemName] = {
+            item: itemName, uom: uom, redDays: [], totalShrinkageQty: 0,
+            totalLossRp: 0, _price: priceInfo,
+            priceFound: !!priceInfo,
+            priceLabel: priceInfo ? (formatRupiah(priceInfo.price) + "/" + priceInfo.rawUom) : "Harga COGS tidak ditemukan",
+            uomWarning: ""
+          };
         }
-        itemMap[itemName].redDays.push(d);
-        itemMap[itemName].totalShrinkageQty += varQty;
+        const it = itemMap[itemName];
+        let dayLossRp = 0;
+        if (it._price) {
+          const conv = convertQtyToPriceUom(Math.abs(varQty), uom, it._price.uom, itemName);
+          if (conv.ok) dayLossRp = Math.round(conv.qty * it._price.price);
+          else it.uomWarning = "UOM (" + uom + " vs " + it._price.rawUom + ")";
+        }
+        it.redDays.push(d);
+        it.totalShrinkageQty += varQty;
+        it.totalLossRp += dayLossRp;
+        result.grandTotalLossRp += dayLossRp;
       }
     }
   }
 
-  result.summaryItems = Object.keys(itemMap).map(function(k) { return itemMap[k]; })
-    .sort(function(a, b) { return b.redDays.length - a.redDays.length; });
+  result.summaryItems = Object.keys(itemMap).map(function(k) { delete itemMap[k]._price; return itemMap[k]; })
+    .sort(function(a, b) {
+      if (b.redDays.length !== a.redDays.length) return b.redDays.length - a.redDays.length;
+      return b.totalLossRp - a.totalLossRp;
+    });
   return result;
 }
 
@@ -529,7 +741,7 @@ function analyzeKitchenSupplies(ss, startDay, endDay) {
   const result = { issues: [] };
   if (!sheet) return result;
 
-  const data = sheet.getDataRange().getValues();
+  const data = getWideValues_(sheet, 3, 7 + (startDay - 1) * 3, 8 + (endDay - 1) * 3);
   for (let r = 3; r < data.length; r++) {
     const itemName = String(data[r][1] || "").trim();
     const uom = String(data[r][2] || "").trim();
@@ -569,14 +781,12 @@ function analyzeKitchenSupplies(ss, startDay, endDay) {
  * 6. FINDING (CLEAR - ADJUSTMENT & NOT CLEAR - NO FOLLOW UP)
  * ============================================================================
  */
-// Baca file finding bulan terpilih sekali, simpan baris yang relevan di cache (5 menit)
-// Baris yang diambil: (CLEAR + ADJUSTMENT) dan (NOT CLEAR + NO FOLLOW UP)
 function getFindingRows_(year, monthIdx) {
   const ff = resolveFindingFile_(year, monthIdx);
   const cache = CacheService.getScriptCache();
   const key = "FD2_" + ff.id;
 
-  const hit = cache.get(key);
+  const hit = cacheGetBig_(cache, key);
   if (hit) {
     try { return JSON.parse(hit); } catch (e) {}
   }
@@ -628,8 +838,37 @@ function getFindingRows_(year, monthIdx) {
     }
   });
 
-  try { cache.put(key, JSON.stringify(out), 300); } catch (e) {}
+  cachePutBig_(cache, key, JSON.stringify(out), 300);
   return out;
+}
+
+// Cache Apps Script maks. ~100KB per entri; data finding yang besar dipecah per potongan
+// (sebelumnya gagal tersimpan diam-diam sehingga file Finding dibaca ulang untuk setiap store).
+function cachePutBig_(cache, key, str, ttl) {
+  try {
+    const CH = 90000, n = Math.ceil(str.length / CH), pack = {};
+    for (let i = 0; i < n; i++) pack[key + "_" + i] = str.substr(i * CH, CH);
+    pack[key] = String(n);
+    cache.putAll(pack, ttl);
+  } catch (e) {}
+}
+
+function cacheGetBig_(cache, key) {
+  try {
+    const head = cache.get(key);
+    if (!head) return null;
+    const n = parseInt(head, 10);
+    if (isNaN(n) || n < 1) return head;
+    const keys = [];
+    for (let i = 0; i < n; i++) keys.push(key + "_" + i);
+    const got = cache.getAll(keys);
+    let out = "";
+    for (let i = 0; i < n; i++) {
+      if (got[keys[i]] == null) return null;
+      out += got[keys[i]];
+    }
+    return out;
+  } catch (e) { return null; }
 }
 
 function countBy_(arr, keyFn) {
@@ -642,8 +881,6 @@ function countBy_(arr, keyFn) {
     .sort(function(a, b) { return b.count - a.count || (a.name < b.name ? -1 : 1); });
 }
 
-// Temuan finding untuk 1 store: dicocokkan lewat kolom STORE, dikelompokkan per Finding Sheet,
-// lalu dihitung per Klasifikasi dan per Item.
 function getStoreFindings(storeName, year, monthIdx, startDay, endDay) {
   const result = { storeName: storeName, startDay: startDay, endDay: endDay, items: [], sheets: [], adjustment: 0, notClear: 0, note: "" };
 
@@ -656,7 +893,6 @@ function getStoreFindings(storeName, year, monthIdx, startDay, endDay) {
   }
 
   const target = norm_(storeName);
-  // Hanya temuan milik store ini dengan DATA DATE di dalam rentang periode
   let noDate = 0;
   const mine = pack.rows.filter(function(r) {
     if (r.store !== target) return false;
@@ -692,6 +928,34 @@ function getStoreFindings(storeName, year, monthIdx, startDay, endDay) {
 
   result.note = pack.notes.join(" ") + (noDate > 0 ? (pack.notes.length ? " " : "") + noDate + " temuan tanpa DATA DATE valid tidak dihitung." : "");
   return result;
+}
+
+/**
+ * Pengelompokan item per jenis/kategori untuk tampilan laporan (hanya tampilan, bukan perhitungan).
+ * Urutan: Buah Potong, Buah Frozen, Cemilan, Product Development, lalu kategori lain.
+ */
+function categoryLabel_(cat) {
+  const c = String(cat || "").trim().toUpperCase();
+  if (c === "NEW PRODUCT DEVELOPMENT" || c === "PRODUCT DEVELOPMENT") return "Product Development";
+  if (!c) return "Lainnya";
+  return c.toLowerCase().replace(/\b[a-z]/g, function(m) { return m.toUpperCase(); });
+}
+
+function groupByCategory_(items) {
+  const order = ["Buah Potong", "Buah Frozen", "Cemilan", "Product Development"];
+  const map = {};
+  items.forEach(function(x) {
+    const lb = categoryLabel_(x.category);
+    if (!map[lb]) map[lb] = [];
+    map[lb].push(x);
+  });
+  const keys = Object.keys(map).sort(function(a, b) {
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    const ra = ia < 0 ? 99 : ia, rb = ib < 0 ? 99 : ib;
+    if (ra !== rb) return ra - rb;
+    return a < b ? -1 : (a > b ? 1 : 0);
+  });
+  return keys.map(function(k) { return { label: k, items: map[k] }; });
 }
 
 /**
@@ -746,11 +1010,15 @@ function buildSections_(ctx) {
     } else {
       L.push("   - Terdapat " + v.summaryItems.length + " item bahan baku dengan deviasi di luar toleransi (Indicator Lamp 🔴) dengan estimasi total kerugian/selisih sistem sebesar " +
         formatRupiah(v.grandTotalLossRp) + " (Lebih Pakai: " + formatRupiah(v.grandOveruseRp) + " | Selisih Sistem: " + formatRupiah(v.grandUnderuseRp) + "):");
-      v.summaryItems.slice(0, 8).forEach(function(x) {
-        const rpTxt = x.priceFound ? (" | Kerugian: " + formatRupiah(x.totalLossRp)) : "";
-        L.push("     • " + x.item + " [" + x.category + "]: Muncul 🔴 " + x.redDays.length + "x (Tgl: " + x.redDays.join(", ") + "), akumulasi selisih " + x.totalVariance.toFixed(2) + " " + x.uom + rpTxt + ".");
+      // Dikelompokkan per jenis: {n}.1 Buah Potong, {n}.2 Buah Frozen, {n}.3 Cemilan, {n}.4 Product Development
+      const groups = groupByCategory_(v.summaryItems);
+      groups.forEach(function(g, gi) {
+        L.push("   {n}." + (gi + 1) + " " + g.label + " (" + g.items.length + " item)");
+        g.items.forEach(function(x) {
+          const rpTxt = x.priceFound ? (" | Kerugian: " + formatRupiah(x.totalLossRp)) : "";
+          L.push("     \u2022 " + x.item + ": Muncul \uD83D\uDD34 " + x.redDays.length + "x (Tgl: " + x.redDays.join(", ") + "), akumulasi selisih " + x.totalVariance.toFixed(2) + " " + x.uom + rpTxt + ".");
+        });
       });
-      if (v.summaryItems.length > 8) L.push("     • ...dan " + (v.summaryItems.length - 8) + " item lainnya.");
     }
     sections.variance = { title: "Efisiensi Pemakaian Bahan Baku (Variance Usage)", lines: L };
   })();
@@ -762,11 +1030,13 @@ function buildSections_(ctx) {
     if (p.summaryItems.length === 0) {
       L.push("   - Tingkat penyusutan proses potong berada dalam standar rendemen yang ditetapkan.");
     } else {
-      L.push("   - Terdapat " + p.summaryItems.length + " item buah potong dengan penyusutan melebihi batas toleransi (🔴):");
+      L.push("   - Terdapat " + p.summaryItems.length + " item buah potong dengan penyusutan melebihi batas toleransi (🔴)" +
+        (p.grandTotalLossRp > 0 ? " dengan estimasi nilai penyusutan sebesar " + formatRupiah(p.grandTotalLossRp) : "") + ":");
       p.summaryItems.slice(0, 5).forEach(function(x) {
-        L.push("     • " + x.item + ": Muncul 🔴 sebanyak " + x.redDays.length + "x (Tgl: " + x.redDays.join(", ") + "), total selisih susut " + x.totalShrinkageQty.toFixed(2) + " " + x.uom + ".");
+        const rpTxt = (x.priceFound && x.totalLossRp > 0) ? (" | Nilai: " + formatRupiah(x.totalLossRp)) : "";
+        L.push("     • " + x.item + ": Muncul 🔴 sebanyak " + x.redDays.length + "x (Tgl: " + x.redDays.join(", ") + "), total selisih susut " + x.totalShrinkageQty.toFixed(2) + " " + x.uom + rpTxt + ".");
       });
-      if (p.summaryItems.length > 5) L.push("     • ...dan " + (p.summaryItems.length - 5) + " item lainnya.");
+      if (p.summaryItems.length > 5) L.push("     • ...dan " + (p.summaryItems.length - 5) + " item lainnya. (Terlampir)");
     }
     sections.penyusutan = { title: "Monitoring Penyusutan Bahan Baku (Shrinkage)", lines: L };
   })();
@@ -797,15 +1067,20 @@ function buildSections_(ctx) {
     } else {
       L.push("   - Store " + f.storeName + " terdapat " + f.items.length + " temuan finding pada periode Data Date Tgl " + f.startDay + " s.d. " + f.endDay + " (CLEAR - ADJUSTMENT: " + f.adjustment +
              " | NOT CLEAR - NO FOLLOW UP: " + f.notClear + "), yaitu:");
-      f.sheets.forEach(function(s) {
-        L.push("   - Di sheet " + s.sheet + " terdapat " + s.total + " temuan (CLEAR - ADJUSTMENT: " + s.adjustment +
-               " | NOT CLEAR - NO FOLLOW UP: " + s.notClear + "):");
-        L.push("     • Klasifikasi (" + s.klasifikasi.length + "): " + s.klasifikasi.map(function(k) {
-          return k.name + " (" + k.count + " temuan)";
-        }).join(", ") + ".");
-        const shown = s.items.slice(0, 8).map(function(it) { return it.name + " (" + it.count + "x)"; });
+      f.sheets.forEach(function(s, si) {
+        const n = si + 1;
+        L.push(n + ". Sheet " + s.sheet + ": " + s.total + " temuan (CLEAR - ADJUSTMENT: " + s.adjustment +
+               " | NOT CLEAR - NO FOLLOW UP: " + s.notClear + ")");
+        L.push("   " + n + ".1 Klasifikasi (" + s.klasifikasi.length + ")");
+        s.klasifikasi.forEach(function(k) {
+          L.push("     \u2022 " + k.name + ": " + k.count + " temuan");
+        });
+        L.push("   " + n + ".2 Item (" + s.items.length + ")");
+        s.items.slice(0, 8).forEach(function(it) {
+          L.push("     \u2022 " + it.name + ": " + it.count + "x");
+        });
         const rest = s.items.length - 8;
-        L.push("     • Item (" + s.items.length + "): " + shown.join(", ") + (rest > 0 ? ", dan " + rest + " item lainnya" : "") + ".");
+        if (rest > 0) L.push("     \u2022 ...dan " + rest + " item lainnya. (Terlampir)");
       });
     }
     sections.finding = { title: "STATUS REKAP FINDING", lines: L };
@@ -852,8 +1127,32 @@ function buildSections_(ctx) {
  */
 function exportPdf(html, fileName) {
   const safe = String(fileName || "Statement").replace(/[^\w\-]+/g, "_").substring(0, 80);
+  // Logo disisipkan di server (bukan dikirim dari browser) agar payload kecil dan gambar ikut ter-render
+  if (html.indexOf("@@LOGO@@") > -1) {
+    const uri = getLogoDataUri();
+    const tag = uri ? '<img src="' + uri + '" width="90" alt="Logo"/>' : "";
+    html = html.split("@@LOGO@@").join(tag);
+  }
   const blob = Utilities.newBlob(html, "text/html", safe + ".html").getAs("application/pdf");
   return { name: safe + ".pdf", base64: Utilities.base64Encode(blob.getBytes()) };
+}
+
+
+/**
+ * Export Word (HTML .doc) dengan logo disisipkan di server.
+ * Menggunakan penanda @@LOGO@@ agar sumber logo sama dengan export PDF.
+ */
+function exportWordFile(html, fileName) {
+  const safe = String(fileName || "Statement").replace(/[^\w\-]+/g, "_").substring(0, 80);
+  if (html.indexOf("@@LOGO@@") > -1) {
+    const uri = getLogoDataUri();
+    const tag = uri
+      ? '<img src="' + uri + '" width="90" style="width:90px;" alt="Logo"/>'
+      : "";
+    html = html.split("@@LOGO@@").join(tag);
+  }
+  const blob = Utilities.newBlob("\ufeff" + html, "application/msword", safe + ".doc");
+  return { name: safe + ".doc", base64: Utilities.base64Encode(blob.getBytes()) };
 }
 
 /**
@@ -861,7 +1160,29 @@ function exportPdf(html, fileName) {
  * HELPER
  * ============================================================================
  */
-// Nilai kolom dengan merge cell dibaca sekali, lalu diisi ke bawah
+/**
+ * Pengganti sheet.getDataRange().getValues() untuk sheet harian yang lebar.
+ * Hanya membaca kolom 1..fixedCols dan kolom firstCol0..lastCol0 (indeks 0-based).
+ */
+function getWideValues_(sheet, fixedCols, firstCol0, lastCol0) {
+  const lastRow = sheet.getLastRow(), lastCol = sheet.getLastColumn();
+  if (lastRow < 1 || lastCol < 1) return sheet.getDataRange().getValues();
+  const fixed = Math.min(fixedCols, lastCol);
+  const from1 = Math.max(firstCol0 + 1, fixed + 1);
+  const to1 = Math.min(lastCol, lastCol0 + 1);
+  const A = sheet.getRange(1, 1, lastRow, fixed).getValues();
+  const B = (from1 <= to1) ? sheet.getRange(1, from1, lastRow, to1 - from1 + 1).getValues() : null;
+  const out = new Array(lastRow);
+  for (let r = 0; r < lastRow; r++) {
+    const row = new Array(lastCol);
+    for (let c = 0; c < lastCol; c++) row[c] = "";
+    for (let c = 0; c < fixed; c++) row[c] = A[r][c];
+    if (B) for (let c = 0; c < B[r].length; c++) row[from1 - 1 + c] = B[r][c];
+    out[r] = row;
+  }
+  return out;
+}
+
 function getExpandedColumnValues(sheet, colIndex1Based, numRows) {
   if (numRows <= 0) return [];
   const range = sheet.getRange(1, colIndex1Based, numRows, 1);
@@ -880,11 +1201,15 @@ function getExpandedColumnValues(sheet, colIndex1Based, numRows) {
   return values;
 }
 
+const _sheetsMemo_ = {};
 function getSheetCaseInsensitive(spreadsheet, name) {
-  const sheets = spreadsheet.getSheets();
-  const target = name.toLowerCase();
-  for (let i = 0; i < sheets.length; i++) {
-    if (sheets[i].getName().toLowerCase() === target) return sheets[i];
+  const id = spreadsheet.getId();
+  if (!_sheetsMemo_[id]) {
+    _sheetsMemo_[id] = spreadsheet.getSheets().map(function(sh) { return { n: sh.getName().toLowerCase(), sh: sh }; });
+  }
+  const list = _sheetsMemo_[id], target = name.toLowerCase();
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].n === target) return list[i].sh;
   }
   return null;
 }
@@ -920,6 +1245,14 @@ function toNumberOrNull(value) {
  * HELPER HARGA COGS & KONVERSI SATUAN (SHEET IN, TITO KOLOM J, K, L)
  * ============================================================================
  */
+const FALLBACK_UNIT_PRICES = {
+  "RISOL MAYO": { name: "Risol Mayo", price: 2450, uom: "PCS", rawUom: "Pcs" },
+  "BAKMIE": { name: "Bakmie", price: 10000, uom: "PCS", rawUom: "Pcs" },
+  "SOSIS SOLO": { name: "Sosis Solo", price: 3000, uom: "PCS", rawUom: "Pcs" },
+  "MIX BERRY": { name: "Mix Berry", price: 53500, uom: "KG", rawUom: "Kg" },
+  "MIXBERRY": { name: "Mix Berry", price: 53500, uom: "KG", rawUom: "Kg" }
+};
+
 function buildPriceMapFromInTito(dataInTito) {
   const map = {};
   if (!dataInTito || dataInTito.length < 2) return map;
@@ -956,6 +1289,7 @@ function lookupItemPrice(itemName, category, priceMap) {
     if (catUpper.indexOf("BUAH POTONG") > -1 && keys[i] === baseKey + " POTONG") return priceMap[keys[i]];
     if (keys[i].indexOf(baseKey) === 0 || baseKey.indexOf(keys[i]) === 0) return priceMap[keys[i]];
   }
+  if (FALLBACK_UNIT_PRICES[baseKey]) return FALLBACK_UNIT_PRICES[baseKey];
   return null;
 }
 
@@ -984,10 +1318,23 @@ function convertQtyToPriceUom(qty, usageUomRaw, priceUomRaw, itemName) {
   // Isi per 1 Pack (Pcs)
   const packSizesPcs = {
     "PISANG": 40, "KULIT KEBAB": 20, "TAHU WALIK": 18, "ROTI": 17, "BAKSO": 50,
-    "CIRENG": 20, "COMBRO PEDAS": 12, "OTAK OTAK": 10, "PEMPEK": 10
+    "CIRENG": 20, "COMBRO PEDAS": 12, "OTAK OTAK": 10, "PEMPEK": 10,
+    "RISOL MAYO": 10, "BAKMIE": 10, "SOSIS SOLO": 6
   };
-  // Berat per 1 Pack (Gram)
-  const packSizesGram = { "SINGKONG": 700, "KENTANG GORENG": 2000, "DAGING KELAPA": 500 };
+  // Berat per 1 Pack (Gram) — seluruh Buah Frozen = 1.000 Gram (1 Kg)
+  const packSizesGram = {
+    "SINGKONG": 700,
+    "KENTANG GORENG": 2000,
+    "DAGING KELAPA": 500,
+    "SIRSAK": 1000,
+    "STRAWBERRY": 1000,
+    "RASPBERRY": 1000,
+    "BLACKBERRY": 1000,
+    "MIX BERRY": 1000,
+    "DURIAN": 1000,
+    "MARKISA": 1000,
+    "MANGGA FROZEN": 1000
+  };
 
   if (uTo === "PACK") {
     if (uFrom === "PCS") {
