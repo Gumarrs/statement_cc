@@ -328,7 +328,7 @@
     L.push("==================================================================");
     L.push("Store          : " + m.storeName);
     L.push("Periode Audit  : " + m.periodLabel + " (Tanggal " + m.startDay + " s.d. " + m.endDay + ")");
-    if (finOn) L.push("Status Finding : " + c.finding + " Temuan (CLEAR - ADJUSTMENT: " + fs.adjustment + " | NOT CLEAR - NO FOLLOW UP: " + fs.notClear + ")");
+    if (finOn) L.push("Status Finding : " + c.finding + " Temuan (CLEAR - ADJUSTMENT: " + fs.adjustment + " | NOT CLEAR: " + fs.notClear + ")");
     if (scope.length && scope.length < Object.keys(FILTER_LABELS).length) L.push("Cakupan Laporan: " + scope.join(", "));
     L.push("------------------------------------------------------------------");
     L.push("");
@@ -345,7 +345,7 @@
     } else {
       let t = "Berdasarkan hasil verifikasi dan evaluasi Data Analysis pada periode " + m.periodLabel +
         " (cakupan: " + scope.join(", ") + "), ditemukan " + totalIssues + " titik penyimpangan operasional";
-      if (finOn) t += " serta " + c.finding + " temuan pada rekap monitoring finding (CLEAR - ADJUSTMENT: " + fs.adjustment + ", NOT CLEAR - NO FOLLOW UP: " + fs.notClear + ")";
+      if (finOn) t += " serta " + c.finding + " temuan pada rekap monitoring finding (CLEAR - ADJUSTMENT: " + fs.adjustment + ", NOT CLEAR: " + fs.notClear + ")";
       L.push(t + ".");
     }
     L.push("");
@@ -401,7 +401,7 @@
       ok: "pemakaian bahan baku dalam batas toleransi" });
     if (f.penyusutan) asp.push({ n: "Penyusutan", c: c.penyusutan, t: c.penyusutan + " item penyusutan melebihi toleransi (🔴)", ok: "penyusutan dalam standar rendemen" });
     if (f.kitchen) asp.push({ n: "Kitchen Supplies", c: c.kitchen, t: c.kitchen + " anomali pencatatan (usage / ending stock minus)", ok: "tidak ada anomali minus" });
-    if (finOn) asp.push({ n: "Finding", c: c.finding, t: c.finding + " temuan finding (CLEAR - ADJUSTMENT: " + fs.adjustment + " | NOT CLEAR - NO FOLLOW UP: " + fs.notClear + ")", ok: "tidak ada temuan finding pada periode ini" });
+    if (finOn) asp.push({ n: "Finding", c: c.finding, t: c.finding + " temuan finding (CLEAR - ADJUSTMENT: " + fs.adjustment + " | NOT CLEAR: " + fs.notClear + ")", ok: "tidak ada temuan finding pada periode ini" });
 
     const totalAll = asp.reduce(function(a, x) { return a + x.c; }, 0);
     if (totalAll === 0) {
@@ -411,7 +411,7 @@
       asp.forEach(function(x) { L.push("   - " + x.n + ": " + (x.c > 0 ? x.t : x.ok) + "."); });
       const top = asp.filter(function(x) { return x.c > 0; }).sort(function(a, b) { return b.c - a.c; }).slice(0, 2).map(function(x) { return x.n; });
       let closing = "Aspek yang menjadi prioritas perbaikan adalah " + top.join(" dan ") + ".";
-      if (finOn && fs.notClear > 0) closing += " Terdapat " + fs.notClear + " temuan NOT CLEAR - NO FOLLOW UP yang wajib segera diselesaikan sebelum melewati Due Date.";
+      if (finOn && fs.notClear > 0) closing += " Terdapat " + fs.notClear + " temuan NOT CLEAR yang wajib segera diselesaikan sebelum melewati Due Date.";
       closing += " Store diharapkan menindaklanjuti seluruh rekomendasi di atas agar tidak terjadi akumulasi selisih yang berdampak pada COGS dan margin store.";
       L.push(closing);
     }

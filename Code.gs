@@ -778,7 +778,7 @@ function analyzeKitchenSupplies(ss, startDay, endDay) {
 
 /**
  * ============================================================================
- * 6. FINDING (CLEAR - ADJUSTMENT & NOT CLEAR - NO FOLLOW UP)
+ * 6. FINDING (CLEAR - ADJUSTMENT & NOT CLEAR)
  * ============================================================================
  */
 function getFindingRows_(year, monthIdx) {
@@ -821,7 +821,7 @@ function getFindingRows_(year, monthIdx) {
       const rowFollowUp = idxFollowUp !== -1 ? normalizeText(data[i][idxFollowUp]) : "";
 
       const isAdjustment = (rowStatus === "CLEAR" && rowFollowUp === "ADJUSTMENT");
-      const isNotClear = (rowStatus === "NOT CLEAR" && rowFollowUp === "NO FOLLOW UP");
+      const isNotClear = (rowStatus === "NOT CLEAR");
       if (!isAdjustment && !isNotClear) continue;
 
       out.rows.push({
@@ -1063,14 +1063,14 @@ function buildSections_(ctx) {
     const f = ctx.openFindings;
     if (f.note) L.push("   - Catatan Sistem: " + f.note);
     if (f.items.length === 0) {
-      if (!f.note) L.push("   - Store " + f.storeName + " tidak memiliki temuan finding berstatus CLEAR - ADJUSTMENT maupun NOT CLEAR - NO FOLLOW UP pada periode Data Date Tgl " + f.startDay + " s.d. " + f.endDay + ".");
+      if (!f.note) L.push("   - Store " + f.storeName + " tidak memiliki temuan finding berstatus CLEAR - ADJUSTMENT maupun NOT CLEAR pada periode Data Date Tgl " + f.startDay + " s.d. " + f.endDay + ".");
     } else {
       L.push("   - Store " + f.storeName + " terdapat " + f.items.length + " temuan finding pada periode Data Date Tgl " + f.startDay + " s.d. " + f.endDay + " (CLEAR - ADJUSTMENT: " + f.adjustment +
-             " | NOT CLEAR - NO FOLLOW UP: " + f.notClear + "), yaitu:");
+             " | NOT CLEAR: " + f.notClear + "), yaitu:");
       f.sheets.forEach(function(s, si) {
         const n = si + 1;
         L.push(n + ". Sheet " + s.sheet + ": " + s.total + " temuan (CLEAR - ADJUSTMENT: " + s.adjustment +
-               " | NOT CLEAR - NO FOLLOW UP: " + s.notClear + ")");
+               " | NOT CLEAR: " + s.notClear + ")");
         L.push("   " + n + ".1 Klasifikasi (" + s.klasifikasi.length + ")");
         s.klasifikasi.forEach(function(k) {
           L.push("     \u2022 " + k.name + ": " + k.count + " temuan");
@@ -1110,7 +1110,7 @@ function buildSections_(ctx) {
   };
 
   const rekom = [
-    { keys: ["finding"], text: "Store Manager wajib menyelesaikan seluruh tunggakan finding (NOT CLEAR - NO FOLLOW UP) beserta lampiran evidence yang valid sebelum melewati batas Due Date, serta mencegah pengulangan temuan yang telah diselesaikan melalui ADJUSTMENT." },
+    { keys: ["finding"], text: "Store Manager wajib menyelesaikan seluruh tunggakan finding (NOT CLEAR) beserta lampiran evidence yang valid sebelum melewati batas Due Date, serta mencegah pengulangan temuan yang telah diselesaikan melalui ADJUSTMENT." },
     { keys: ["inTito"], text: "Melakukan verifikasi ulang kesesuaian fisik vs Surat Jalan pada setiap transaksi In, TITO yang berstatus ADJUST BY CC maupun NOT CLEAR agar segera terselesaikan." },
     { keys: ["waste"], text: "Memastikan setiap pencatatan waste dilengkapi foto evidence yang valid dan status CLEAR sebelum akhir hari operasional." },
     { keys: ["variance", "penyusutan"], text: "Memperketat pengawasan takaran saji (recipe compliance) dan proses pemotongan buah pada item dengan indikator 🔴 berulang." },
@@ -1305,6 +1305,13 @@ function convertQtyToPriceUom(qty, usageUomRaw, priceUomRaw, itemName) {
     if ((uFrom === "LITER" || uFrom === "L") && uTo === "KG") return { ok: true, qty: qty / 0.4815 };
     if (uFrom === "ML" && uTo === "KG") return { ok: true, qty: (qty / 1000) / 0.4815 };
     if (uFrom === "KG" && (uTo === "LITER" || uTo === "L")) return { ok: true, qty: qty * 0.4815 };
+  }
+
+  // Jeruk Peras & Jeruk Sonkit: 1 Liter = 1 Kg (langsung dikalikan harga/Kg)
+  if (key.indexOf("JERUK PERAS") > -1 || key.indexOf("JERUK SONKIT") > -1) {
+    if ((uFrom === "LITER" || uFrom === "L") && uTo === "KG") return { ok: true, qty: qty };
+    if (uFrom === "ML" && uTo === "KG") return { ok: true, qty: qty / 1000 };
+    if (uFrom === "KG" && (uTo === "LITER" || uTo === "L")) return { ok: true, qty: qty };
   }
 
   // Berat: Gram <-> Kg
