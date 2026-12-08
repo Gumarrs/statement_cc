@@ -28,7 +28,15 @@ const MONTH_ALIAS = [["JANUARI", "JANUARY"], ["FEBRUARI", "FEBRUARY"], ["MARET",
 const LD_SUFFIX = " (L&D)";
 
 function doGet() {
-  return HtmlService.createTemplateFromFile('Index')
+  const t = HtmlService.createTemplateFromFile('Index');
+  // Data dropdown (tahun, bulan, store) langsung ditanam di halaman -> tidak perlu menunggu panggilan server lagi
+  let init = null;
+  try {
+    const nowIdx = Number(Utilities.formatDate(new Date(), "Asia/Jakarta", "M")) - 1;
+    init = getInitData(nowIdx);
+  } catch (e) { init = null; }
+  t.initJson = JSON.stringify(init).replace(/</g, "\\u003c");
+  return t
     .evaluate()
     .setTitle('Cost Control - Statement Generator')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
@@ -108,22 +116,81 @@ function parseStoreFromFileName_(fileName) {
   return { name: name, ld: ld, label: name + (ld ? LD_SUFFIX : ""), copy: copy };
 }
 
-// Semua Google Sheet di folder bulan (cache 10 menit)
-function getMonthFiles_(monthFolderId, forceRefresh) {
+/**
+ * ============================================================================
+ * DAFTAR ISI FOLDER DRIVE (CEPAT)
+ * Memakai Drive API (Advanced Service "Drive") bila diaktifkan: 1 request untuk seluruh isi folder.
+ * Bila belum diaktifkan, otomatis kembali ke DriveApp (lebih lambat, tapi tetap jalan).
+ * Hasil disimpan di cache sehingga pembukaan berikutnya hampir instan.
+ * ============================================================================
+ */
+const MIME_FOLDER_ = "application/vnd.google-apps.folder";
+const MIME_SHEET_ = "application/vnd.google-apps.spreadsheet";
+const LIST_CACHE_TTL_ = 21600;  // 6 jam (maksimum CacheService); dropdown tetap diperbarui di latar belakang
+
+// [{ id, name, updated }] isi langsung sebuah folder dengan mimeType tertentu
+function listChildren_(folderId, mimeType) {
+  if (typeof Drive !== "undefined" && Drive.Files && Drive.Files.list) {
+    try { return listChildrenApi_(folderId, mimeType); } catch (e) { /* lanjut ke DriveApp */ }
+  }
+  const out = [];
+  const folder = DriveApp.getFolderById(folderId);
+  if (mimeType === MIME_FOLDER_) {
+    const it = folder.getFolders();
+    while (it.hasNext()) { const f = it.next(); out.push({ id: f.getId(), name: f.getName(), updated: 0 }); }
+  } else {
+    const it = folder.getFilesByType(mimeType);
+    while (it.hasNext()) { const f = it.next(); out.push({ id: f.getId(), name: f.getName(), updated: f.getLastUpdated().getTime() }); }
+  }
+  return out;
+}
+
+function listChildrenApi_(folderId, mimeType) {
+  const q = "'" + folderId + "' in parents and trashed = false and mimeType = '" + mimeType + "'";
+  const out = [];
+  let token = null, v3 = true, guard = 0;
+  do {
+    let res;
+    if (v3) {
+      try {
+        res = Drive.Files.list({ q: q, pageSize: 1000, pageToken: token || undefined,
+          fields: "nextPageToken, files(id, name, modifiedTime)",
+          supportsAllDrives: true, includeItemsFromAllDrives: true });
+      } catch (e) {
+        if (token) throw e;
+        v3 = false;   // Advanced Service versi v2
+      }
+    }
+    if (!v3) {
+      res = Drive.Files.list({ q: q, maxResults: 1000, pageToken: token || undefined,
+        fields: "nextPageToken, items(id, title, modifiedDate)",
+        supportsAllDrives: true, includeItemsFromAllDrives: true });
+    }
+    (res.files || res.items || []).forEach(function(f) {
+      const t = f.modifiedTime || f.modifiedDate;
+      out.push({ id: f.id, name: f.name || f.title, updated: t ? new Date(t).getTime() : 0 });
+    });
+    token = res.nextPageToken;
+  } while (token && guard++ < 20);
+  return out;
+}
+
+function cachedJson_(key, forceRefresh, ttl, builder) {
   const cache = CacheService.getScriptCache();
-  const key = "MF3_" + monthFolderId;
   if (!forceRefresh) {
     const hit = cache.get(key);
     if (hit) { try { return JSON.parse(hit); } catch (e) {} }
   }
-  const files = [];
-  const it = DriveApp.getFolderById(monthFolderId).getFilesByType(MimeType.GOOGLE_SHEETS);
-  while (it.hasNext()) {
-    const f = it.next();
-    files.push({ id: f.getId(), name: f.getName(), updated: f.getLastUpdated().getTime() });
-  }
-  try { cache.put(key, JSON.stringify(files), 600); } catch (e) {}
-  return files;
+  const val = builder();
+  try { cache.put(key, JSON.stringify(val), ttl); } catch (e) {}
+  return val;
+}
+
+// Semua Google Sheet di folder bulan
+function getMonthFiles_(monthFolderId, forceRefresh) {
+  return cachedJson_("MF4_" + monthFolderId, forceRefresh, LIST_CACHE_TTL_, function() {
+    return listChildren_(monthFolderId, MIME_SHEET_);
+  });
 }
 
 // Indeks store untuk satu folder bulan: label store -> file.
@@ -158,10 +225,11 @@ function getMonthStoreIndex_(monthFolderId, forceRefresh) {
   return { index: index, stores: stores, skipped: skipped, copies: copies, duplicates: duplicates };
 }
 
-// Daftar store untuk dropdown: langsung dari nama file di folder bulan terpilih
-function getAvailableStores(monthFolderId) {
+// Daftar store untuk dropdown: langsung dari nama file di folder bulan terpilih.
+// forceRefresh=false -> dari cache (instan); browser lalu memanggil lagi dengan true di latar belakang.
+function getAvailableStores(monthFolderId, forceRefresh) {
   if (!monthFolderId) return { stores: [], skipped: [], copies: [], duplicates: [] };
-  const r = getMonthStoreIndex_(monthFolderId, true);
+  const r = getMonthStoreIndex_(monthFolderId, !!forceRefresh);
   return { stores: r.stores, skipped: r.skipped, copies: r.copies, duplicates: r.duplicates };
 }
 
@@ -200,53 +268,95 @@ function monthIndexFromName_(name) {
   return -1;
 }
 
-// Dropdown tahun: subfolder 4 digit di root
-function getYearList() {
-  const out = [];
-  const it = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID).getFolders();
-  while (it.hasNext()) {
-    const nm = it.next().getName().trim();
-    if (/^\d{4}$/.test(nm)) out.push(nm);
-  }
-  return out.sort().reverse();
+// Dropdown tahun: subfolder 4 digit di root -> [{ name, id }]
+function getYearFolders_(forceRefresh) {
+  return cachedJson_("YF1", forceRefresh, LIST_CACHE_TTL_, function() {
+    return listChildren_(CONFIG.ROOT_FOLDER_ID, MIME_FOLDER_)
+      .map(function(f) { return { name: String(f.name).trim(), id: f.id }; })
+      .filter(function(f) { return /^\d{4}$/.test(f.name); })
+      .sort(function(a, b) { return a.name < b.name ? 1 : a.name > b.name ? -1 : 0; });
+  });
+}
+
+function getYearList(forceRefresh) {
+  return getYearFolders_(forceRefresh).map(function(f) { return f.name; });
 }
 
 // Dropdown bulan: subfolder di dalam folder tahun, mis. "2026 - Januari"
-function getMonthList(year) {
-  const yIt = DriveApp.getFolderById(CONFIG.ROOT_FOLDER_ID).getFoldersByName(String(year));
-  if (!yIt.hasNext()) return [];
-  const out = [];
-  const it = yIt.next().getFolders();
-  while (it.hasNext()) {
-    const f = it.next();
-    const idx = monthIndexFromName_(f.getName());
-    if (idx > -1) out.push({ id: f.getId(), label: MONTH_LABEL[idx], order: idx });
-  }
-  return out.sort(function(a, b) { return a.order - b.order; });
+function getMonthList(year, forceRefresh) {
+  return cachedJson_("ML1_" + year, forceRefresh, LIST_CACHE_TTL_, function() {
+    const out = [];
+    getYearFolders_(forceRefresh).filter(function(f) { return f.name === String(year); }).forEach(function(yf) {
+      listChildren_(yf.id, MIME_FOLDER_).forEach(function(f) {
+        const idx = monthIndexFromName_(f.name);
+        if (idx > -1) out.push({ id: f.id, label: MONTH_LABEL[idx], order: idx });
+      });
+    });
+    return out.sort(function(a, b) { return a.order - b.order; });
+  });
 }
 
-// File finding: root finding > folder tahun > file "2026 - November"
-function collectFindingCandidates_(folder, year, monthIdx, recursive, sheets, xlsx, depth) {
+// Satu panggilan untuk membuka halaman: tahun, bulan (tahun terbaru) dan store (bulan berjalan).
+// Sebelumnya 3 panggilan berurutan ke server.
+function getInitData(preferMonthIdx) {
+  const years = getYearList(false);
+  if (!years.length) return { years: [], year: "", months: [], monthId: "", stores: null };
+  const year = years[0];
+  const months = getMonthList(year, false);
+  let pick = null;
+  months.forEach(function(m) { if (m.order === Number(preferMonthIdx)) pick = m; });
+  if (!pick && months.length) pick = months[0];
+  return {
+    years: years, year: year, months: months,
+    monthId: pick ? pick.id : "",
+    stores: pick ? getAvailableStores(pick.id, false) : null
+  };
+}
+
+// File finding: root finding > folder tahun > file spreadsheet yang namanya memuat nama bulan
+// (mis. "2026 - Desember", "Finding Desember", "FINDING DES 2026"). Subfolder di dalam folder tahun ikut dicari.
+const MONTH_SHORT_ = [["JAN"], ["FEB", "PEB"], ["MAR", "MRT"], ["APR"], ["MEI", "MAY"], ["JUN"], ["JUL"],
+                      ["AGU", "AGS", "AGT", "AUG"], ["SEP", "SEPT"], ["OKT", "OCT"], ["NOV"], ["DES", "DEC"]];
+
+// Bulan apa saja yang disebut di nama file -> array indeks bulan
+function monthsInName_(name) {
+  const toks = norm_(name).split(" ");
+  const out = [];
+  for (let i = 0; i < 12; i++) {
+    const words = MONTH_ALIAS[i].concat(MONTH_SHORT_[i]);
+    for (let j = 0; j < words.length; j++) {
+      if (toks.indexOf(words[j]) > -1) { out.push(i); break; }
+    }
+  }
+  return out;
+}
+
+function collectFindingCandidates_(folder, year, monthIdx, needYear, out, depth) {
   const it = folder.getFiles();
   while (it.hasNext()) {
     const f = it.next();
     const nm = f.getName();
-    if (monthIndexFromName_(nm) !== monthIdx) continue;
-    if (recursive && (" " + norm_(nm) + " ").indexOf(" " + year + " ") === -1) continue;
+    const months = monthsInName_(nm);
+    if (months.indexOf(monthIdx) === -1) continue;
+    const hasYear = (" " + norm_(nm) + " ").indexOf(" " + year + " ") > -1;
+    if (needYear && !hasYear) continue;
     const mt = f.getMimeType();
-    if (mt === MimeType.GOOGLE_SHEETS) sheets.push(f);
-    else if (mt === MimeType.MICROSOFT_EXCEL || mt === MimeType.MICROSOFT_EXCEL_LEGACY) xlsx.push(f);
+    const isSheet = mt === MimeType.GOOGLE_SHEETS;
+    const isXlsx = mt === MimeType.MICROSOFT_EXCEL || mt === MimeType.MICROSOFT_EXCEL_LEGACY;
+    if (!isSheet && !isXlsx) continue;
+    out.push({ file: f, isSheet: isSheet, onlyThisMonth: months.length === 1, hasYear: hasYear,
+               copy: /^(copy of|salinan)/i.test(nm), updated: f.getLastUpdated().getTime() });
   }
-  if (recursive && depth < 4) {
+  if (depth < 3) {
     const sub = folder.getFolders();
-    while (sub.hasNext()) collectFindingCandidates_(sub.next(), year, monthIdx, true, sheets, xlsx, depth + 1);
+    while (sub.hasNext()) collectFindingCandidates_(sub.next(), year, monthIdx, needYear, out, depth + 1);
   }
 }
 
 function resolveFindingFile_(year, monthIdx) {
   // Cache 10 menit: sebelumnya folder Drive dijelajahi ulang untuk SETIAP store
   const cache = CacheService.getScriptCache();
-  const ckey = "FF_" + year + "_" + monthIdx;
+  const ckey = "FF3_" + year + "_" + monthIdx;
   const chit = cache.get(ckey);
   if (chit) { try { return JSON.parse(chit); } catch (e) {} }
   const found = resolveFindingFileUncached_(year, monthIdx);
@@ -256,24 +366,37 @@ function resolveFindingFile_(year, monthIdx) {
 
 function resolveFindingFileUncached_(year, monthIdx) {
   const root = DriveApp.getFolderById(CONFIG.FINDING_ROOT_FOLDER_ID);
-  const sheets = [];
-  const xlsx = [];
+  let cand = [];
 
-  // 1) folder tahun (semua folder yang namanya sama dengan tahun)
+  // 1) folder tahun beserta subfoldernya: cukup nama bulan di nama file
   const yIt = root.getFoldersByName(String(year));
-  while (yIt.hasNext()) collectFindingCandidates_(yIt.next(), year, monthIdx, false, sheets, xlsx, 0);
+  while (yIt.hasNext()) collectFindingCandidates_(yIt.next(), year, monthIdx, false, cand, 0);
 
-  // 2) fallback: cari di seluruh subfolder root Finding
-  if (sheets.length === 0) collectFindingCandidates_(root, year, monthIdx, true, sheets, xlsx, 0);
-
-  if (sheets.length === 0 && xlsx.length > 0) {
-    throw new Error("Di folder Finding hanya ada file .XLSX '" + xlsx[0].getName() + "'. Hasil Save as Google Sheets belum ditemukan; " +
-      "pindahkan file Google Sheets tersebut ke dalam folder Finding (folder tahun " + year + ") dan pastikan namanya memuat bulan & tahun.");
+  // 2) fallback: seluruh folder Finding, nama file wajib memuat bulan & tahun
+  if (!cand.some(function(c) { return c.isSheet; })) {
+    const more = [];
+    collectFindingCandidates_(root, year, monthIdx, true, more, 0);
+    cand = cand.concat(more);
   }
-  if (sheets.length === 0) throw new Error("File Finding bulan " + MONTH_LABEL[monthIdx] + " " + year + " tidak ditemukan di folder Finding.");
 
-  sheets.sort(function(a, b) { return b.getLastUpdated().getTime() - a.getLastUpdated().getTime(); });
-  return { id: sheets[0].getId(), name: sheets[0].getName() };
+  const sheets = cand.filter(function(c) { return c.isSheet; });
+  if (sheets.length === 0) {
+    const x = cand.filter(function(c) { return !c.isSheet; });
+    if (x.length) {
+      throw new Error("Di folder Finding hanya ada file .XLSX '" + x[0].file.getName() + "'. Hasil Save as Google Sheets belum ditemukan; " +
+        "simpan sebagai Google Sheets di folder Finding (folder tahun " + year + ") dengan nama yang memuat nama bulan.");
+    }
+    throw new Error("File Finding bulan " + MONTH_LABEL[monthIdx] + " " + year + " tidak ditemukan di folder Finding.");
+  }
+
+  // Urutan prioritas: bukan salinan > hanya menyebut bulan ini > memuat tahun > paling baru diubah
+  sheets.sort(function(a, b) {
+    if (a.copy !== b.copy) return a.copy ? 1 : -1;
+    if (a.onlyThisMonth !== b.onlyThisMonth) return a.onlyThisMonth ? -1 : 1;
+    if (a.hasYear !== b.hasYear) return a.hasYear ? -1 : 1;
+    return b.updated - a.updated;
+  });
+  return { id: sheets[0].file.getId(), name: sheets[0].file.getName() };
 }
 
 /**
@@ -327,7 +450,7 @@ function warmFindingCache(year, monthIdx) {
     // Selalu ambil data Finding TERBARU: hapus cache lama dulu, lalu isi ulang.
     // (Analisis store membaca cache ini di akhir; bila belum terisi, ia membaca file Finding sendiri.)
     const ff = resolveFindingFile_(Number(year), Number(monthIdx));
-    CacheService.getScriptCache().remove("FD2_" + ff.id);
+    CacheService.getScriptCache().remove("FD3_" + ff.id);
     getFindingRows_(Number(year), Number(monthIdx));
     return true;
   } catch (e) { return false; }
@@ -336,6 +459,22 @@ function warmFindingCache(year, monthIdx) {
 function refreshFileIndex(monthFolderId) {
   getMonthFiles_(monthFolderId, true);
   return true;
+}
+
+// Jalankan manual dari editor: cek file Finding yang dipakai per bulan & jumlah baris (lihat Execution log)
+function testFinding() {
+  const year = Number(getYearList(true)[0]);
+  for (let m = 0; m < 12; m++) {
+    try {
+      CacheService.getScriptCache().remove("FF3_" + year + "_" + m);
+      const ff = resolveFindingFile_(year, m);
+      CacheService.getScriptCache().remove("FD3_" + ff.id);
+      const pack = getFindingRows_(year, m);
+      const adj = pack.rows.filter(function(r) { return r.type === "ADJUSTMENT"; }).length;
+      Logger.log(MONTH_LABEL[m] + " " + year + " -> " + ff.name + " | sheet: " + pack.sheetsRead.join(", ") +
+        " | CLEAR-ADJUSTMENT: " + adj + " | NOT CLEAR: " + (pack.rows.length - adj) + (pack.notes.length ? " | " + pack.notes.join(" ") : ""));
+    } catch (e) { Logger.log(MONTH_LABEL[m] + " " + year + " -> " + e.message); }
+  }
 }
 
 // Jalankan manual dari editor Apps Script untuk mengetes akses folder (lihat Execution log)
@@ -397,6 +536,7 @@ function generateWeeklyStatement(storeName, startDate, endDate, periodLabel, mon
       success: true,
       storeName: storeName,
       timings: T,
+      findingFile: openFindings.file || "",
       meta: {
         storeName: storeName,
         periodLabel: periodLabel || ("Tgl " + startDay + " - " + endDay),
@@ -770,10 +910,93 @@ function analyzeKitchenSupplies(ss, startDay, endDay) {
  * 6. FINDING (CLEAR - ADJUSTMENT & NOT CLEAR)
  * ============================================================================
  */
+// Kolom header dicocokkan tanpa peduli spasi/tanda baca ("FOLLOW-UP" = "FOLLOW UP" = "FollowUp")
+function findHeaderLoose_(headers, name) {
+  const t = compactKey_(name);
+  const hs = headers.map(compactKey_);
+  for (let i = 0; i < hs.length; i++) if (hs[i] === t) return i;
+  for (let i = 0; i < hs.length; i++) if (hs[i] && hs[i].indexOf(t) === 0) return i;
+  return -1;
+}
+
+// Baris header = baris pertama (dari 15 baris teratas) yang punya kolom STORE dan STATUS
+function findFindingHeaderRow_(data) {
+  for (let r = 0; r < Math.min(15, data.length); r++) {
+    if (findHeaderLoose_(data[r], "STORE") > -1 && findHeaderLoose_(data[r], "STATUS") > -1) return r;
+  }
+  return -1;
+}
+
+// Tanggal di file Finding: Date, angka serial Sheets, "3", "03/12/2026", "2026-12-03", "3 Desember 2026"
+function findingDay_(val) {
+  if (val instanceof Date && !isNaN(val)) return val.getDate();
+  if (typeof val === "number") {
+    if (val >= 1 && val <= 31) return Math.floor(val);
+    if (val > 31) { const d = new Date(Math.round((val - 25569) * 86400000)); return isNaN(d) ? null : d.getUTCDate(); }
+    return null;
+  }
+  const s = String(val || "").trim();
+  if (!s) return null;
+  let m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/);
+  if (m) return parseInt(m[3], 10);
+  m = s.match(/(\d{1,2})/);
+  if (m) { const n = parseInt(m[1], 10); return n >= 1 && n <= 31 ? n : null; }
+  return null;
+}
+
+// Klasifikasi status: CLEAR + ADJUSTMENT, atau NOT CLEAR. Penulisan dibuat longgar
+// ("Clear", "CLEAR ", "Adjustment Stock", "ADJ", "CLEAR - ADJUSTMENT" dalam satu kolom, dll.)
+function findingType_(statusText, followUpText) {
+  const st = compactKey_(statusText);
+  const fu = compactKey_(followUpText);
+  if (st.indexOf("NOTCLEAR") === 0 || st.indexOf("BELUMCLEAR") === 0 || st.indexOf("UNCLEAR") === 0) return "NOT_CLEAR";
+  if (st.indexOf("CLEAR") !== 0) return null;
+  const both = st + " " + fu;
+  if (/NOADJ|NONADJ|TANPAADJ|TIDAKADJ/.test(both)) return null;
+  if (both.indexOf("ADJ") > -1) return "ADJUSTMENT";
+  return null;
+}
+
+function readFindingSheet_(sheet, out) {
+  const data = sheet.getDataRange().getValues();
+  const hr = findFindingHeaderRow_(data);
+  if (hr === -1) return false;
+  const headers = data[hr];
+
+  const idxDate = findHeaderLoose_(headers, "DATA DATE");
+  const idxDue = findHeaderLoose_(headers, "DUE DATE");
+  const idxStore = findHeaderLoose_(headers, "STORE");
+  const idxKlasifikasi = findHeaderLoose_(headers, "KLASIFIKASI");
+  const idxSheet = findHeaderLoose_(headers, "FINDING SHEET");
+  const idxItem = findHeaderLoose_(headers, "ITEM");
+  const idxStatus = findHeaderLoose_(headers, "STATUS");
+  const idxFollowUp = findHeaderLoose_(headers, "FOLLOW UP");
+
+  for (let i = hr + 1; i < data.length; i++) {
+    const rowStatus = normalizeText(data[i][idxStatus]);
+    const rowFollowUp = idxFollowUp !== -1 ? normalizeText(data[i][idxFollowUp]) : "";
+    const type = findingType_(rowStatus, rowFollowUp);
+    if (!type) continue;
+
+    out.rows.push({
+      store: norm_(data[i][idxStore]),
+      date: idxDate !== -1 ? (findingDay_(data[i][idxDate]) || String(data[i][idxDate] || "-")) : "-",
+      dueDate: idxDue !== -1 ? (findingDay_(data[i][idxDue]) || String(data[i][idxDue] || "-")) : "-",
+      sheet: idxSheet !== -1 ? (normalizeText(data[i][idxSheet]) || "LAINNYA") : "LAINNYA",
+      klasifikasi: idxKlasifikasi !== -1 ? (normalizeText(data[i][idxKlasifikasi]) || "-") : "-",
+      item: idxItem !== -1 ? (String(data[i][idxItem] || "").trim() || "-") : "-",
+      status: rowStatus,
+      followUp: rowFollowUp,
+      type: type
+    });
+  }
+  return true;
+}
+
 function getFindingRows_(year, monthIdx) {
   const ff = resolveFindingFile_(year, monthIdx);
   const cache = CacheService.getScriptCache();
-  const key = "FD2_" + ff.id;
+  const key = "FD3_" + ff.id;
 
   const hit = cacheGetBig_(cache, key);
   if (hit) {
@@ -781,51 +1004,20 @@ function getFindingRows_(year, monthIdx) {
   }
 
   const masterSs = SpreadsheetApp.openById(ff.id);
-  const out = { rows: [], notes: [] };
+  const out = { rows: [], notes: [], file: ff.name, sheetsRead: [] };
 
+  // Sheet sesuai CONFIG.FINDING_SHEETS; bila tidak ada satu pun, baca semua sheet yang punya kolom STORE & STATUS
   CONFIG.FINDING_SHEETS.forEach(function(sheetName) {
-    const sheet = getSheetCaseInsensitive(masterSs, sheetName);
+    const sheet = getSheetCaseInsensitive(masterSs, sheetName) || getSheetCaseInsensitive(masterSs, sheetName.trim());
     if (!sheet) { out.notes.push("Sheet '" + sheetName + "' tidak ditemukan."); return; }
-
-    const data = sheet.getDataRange().getValues();
-    if (data.length < 2) return;
-    const headers = data[0];
-
-    const idxDate = findHeaderIndex(headers, "DATA DATE");
-    const idxDue = findHeaderIndex(headers, "DUE DATE");
-    const idxStore = findHeaderIndex(headers, "STORE");
-    const idxKlasifikasi = findHeaderIndex(headers, "KLASIFIKASI");
-    const idxSheet = findHeaderIndex(headers, "FINDING SHEET");
-    const idxItem = findHeaderIndex(headers, "ITEM");
-    const idxStatus = findHeaderIndex(headers, "STATUS");
-    const idxFollowUp = findHeaderIndex(headers, "FOLLOW UP");
-
-    if (idxStore === -1 || idxStatus === -1) {
-      out.notes.push("Kolom STORE/STATUS tidak ditemukan di sheet '" + sheetName + "'.");
-      return;
-    }
-
-    for (let i = 1; i < data.length; i++) {
-      const rowStatus = normalizeText(data[i][idxStatus]);
-      const rowFollowUp = idxFollowUp !== -1 ? normalizeText(data[i][idxFollowUp]) : "";
-
-      const isAdjustment = (rowStatus === "CLEAR" && rowFollowUp === "ADJUSTMENT");
-      const isNotClear = (rowStatus === "NOT CLEAR");
-      if (!isAdjustment && !isNotClear) continue;
-
-      out.rows.push({
-        store: norm_(data[i][idxStore]),
-        date: idxDate !== -1 ? (extractDayNumber(data[i][idxDate]) || String(data[i][idxDate] || "-")) : "-",
-        dueDate: idxDue !== -1 ? (extractDayNumber(data[i][idxDue]) || String(data[i][idxDue] || "-")) : "-",
-        sheet: idxSheet !== -1 ? (normalizeText(data[i][idxSheet]) || "LAINNYA") : "LAINNYA",
-        klasifikasi: idxKlasifikasi !== -1 ? (normalizeText(data[i][idxKlasifikasi]) || "-") : "-",
-        item: idxItem !== -1 ? (String(data[i][idxItem] || "").trim() || "-") : "-",
-        status: rowStatus,
-        followUp: rowFollowUp,
-        type: isAdjustment ? "ADJUSTMENT" : "NOT_CLEAR"
-      });
-    }
+    if (readFindingSheet_(sheet, out)) out.sheetsRead.push(sheet.getName());
+    else out.notes.push("Kolom STORE/STATUS tidak ditemukan di sheet '" + sheetName + "'.");
   });
+  if (out.sheetsRead.length === 0) {
+    masterSs.getSheets().forEach(function(sh) {
+      if (readFindingSheet_(sh, out)) out.sheetsRead.push(sh.getName());
+    });
+  }
 
   cachePutBig_(cache, key, JSON.stringify(out), 300);
   return out;
@@ -871,7 +1063,7 @@ function countBy_(arr, keyFn) {
 }
 
 function getStoreFindings(storeName, year, monthIdx, startDay, endDay) {
-  const result = { storeName: storeName, startDay: startDay, endDay: endDay, items: [], sheets: [], adjustment: 0, notClear: 0, note: "" };
+  const result = { storeName: storeName, startDay: startDay, endDay: endDay, items: [], sheets: [], adjustment: 0, notClear: 0, note: "", file: "" };
 
   let pack;
   try {
@@ -880,6 +1072,7 @@ function getStoreFindings(storeName, year, monthIdx, startDay, endDay) {
     result.note = "Gagal membuka file Finding: " + e.message;
     return result;
   }
+  result.file = pack.file || "";
 
   let noDate = 0;
   const mine = pack.rows.filter(function(r) {

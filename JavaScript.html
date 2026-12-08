@@ -27,55 +27,125 @@
   // ==========================================================================
   // INISIALISASI
   // ==========================================================================
+  // Cara cepat: 1 panggilan server (getInitData) untuk tahun + bulan + store, dari cache server.
+  // Setelah tampil, daftar diperbarui diam-diam di latar belakang (file/folder baru tetap ikut muncul).
   window.onload = function() {
-    // Daftar store tidak dimuat di sini lagi: baru diisi setelah Tahun & Bulan terpilih (lihat loadStores).
-
-    google.script.run.withSuccessHandler(function(years) {
-      const sel = document.getElementById("yearSelect");
-      sel.innerHTML = "";
-      (years || []).forEach(function(y) {
-        const o = document.createElement("option");
-        o.value = y; o.textContent = y;
-        sel.appendChild(o);
-      });
-      loadMonths();
-    }).withFailureHandler(function(err) {
-      showStatus("Gagal membaca folder Drive: " + err.message, "error");
-    }).getYearList();
-
     document.getElementById("statementBox").addEventListener("input", function() { dirty = true; });
+    document.getElementById("monthSelect").innerHTML = "<option value=''>Memuat bulan...</option>";
+    setStoreOptions([], "Memuat store...");
+
+    function applyInit(d) {
+      fillYears(d.years || [], d.year);
+      if (!d.year) { fillMonths([], ""); showStatus("Folder tahun tidak ditemukan di folder Data Analysis.", "error"); return; }
+      monthMemo[d.year] = d.months || [];
+      fillMonths(d.months || [], d.monthId);
+      if (d.monthId && d.stores) {
+        storeMemo[d.monthId] = d.stores;
+        renderStores(d.stores, d.monthId);
+        refreshStoresBg(d.monthId);
+      } else {
+        loadStores();
+      }
+      refreshMonthsBg(d.year);
+      setTimeout(prefetchStores, 1500);
+    }
+
+    // Data awal sudah ditanam di halaman oleh server (doGet) -> langsung tampil
+    if (window.__INIT__ && window.__INIT__.years) { applyInit(window.__INIT__); return; }
+
+    google.script.run.withSuccessHandler(applyInit).withFailureHandler(function(err) {
+      showStatus("Gagal membaca folder Drive: " + esc(err.message), "error");
+    }).getInitData(new Date().getMonth());
   };
 
-  function loadMonths() {
+  // Muat daftar store bulan-bulan lain di latar belakang (satu per satu) agar ganti bulan langsung tampil
+  function prefetchStores() {
+    const year = getYear();
+    const todo = (monthMemo[year] || []).map(function(m) { return m.id; }).filter(function(id) { return !storeMemo[id]; });
+    (function next() {
+      const id = todo.shift();
+      if (!id) return;
+      if (storeMemo[id]) return next();
+      google.script.run
+        .withSuccessHandler(function(res) { if (!storeMemo[id]) storeMemo[id] = res; next(); })
+        .withFailureHandler(function() { next(); })
+        .getAvailableStores(id, false);
+    })();
+  }
+
+  function fillYears(years, selected) {
+    const sel = document.getElementById("yearSelect");
+    sel.innerHTML = "";
+    years.forEach(function(y) {
+      const o = document.createElement("option");
+      o.value = y; o.textContent = y;
+      if (y === selected) o.selected = true;
+      sel.appendChild(o);
+    });
+  }
+
+  // Isi dropdown bulan. selectedId kosong -> bulan berjalan bila ada.
+  function fillMonths(months, selectedId) {
     const sel = document.getElementById("monthSelect");
-    sel.innerHTML = "<option value=''>Memuat bulan...</option>";
-    google.script.run.withSuccessHandler(function(months) {
-      sel.innerHTML = "";
-      if (!months || months.length === 0) {
-        sel.innerHTML = "<option value=''>Folder bulan tidak ditemukan</option>";
-        loadStores();
-        return;
-      }
-      const nowIdx = new Date().getMonth();
-      months.forEach(function(m) {
-        const o = document.createElement("option");
-        o.value = m.id; o.textContent = m.label;
-        o.setAttribute("data-order", m.order);
-        if (m.order === nowIdx) o.selected = true;
-        sel.appendChild(o);
-      });
-      loadStores();   // store mengikuti Tahun & Bulan yang terpilih
-    }).withFailureHandler(function(err) {
-      sel.innerHTML = "<option value=''>Gagal memuat</option>";
+    sel.innerHTML = "";
+    if (!months.length) { sel.innerHTML = "<option value=''>Folder bulan tidak ditemukan</option>"; return; }
+    const nowIdx = new Date().getMonth();
+    months.forEach(function(m) {
+      const o = document.createElement("option");
+      o.value = m.id; o.textContent = m.label;
+      o.setAttribute("data-order", m.order);
+      if (selectedId ? m.id === selectedId : m.order === nowIdx) o.selected = true;
+      sel.appendChild(o);
+    });
+  }
+
+  const monthMemo = {};   // tahun -> daftar bulan (cache di browser selama halaman terbuka)
+  let monthReqId = 0;
+
+  function loadMonths() {
+    const year = getYear();
+    const req = ++monthReqId;
+    if (monthMemo[year]) {
+      fillMonths(monthMemo[year], "");
       loadStores();
-      showStatus("Gagal membaca folder bulan: " + err.message, "error");
-    }).getMonthList(document.getElementById("yearSelect").value);
+      return;
+    }
+    document.getElementById("monthSelect").innerHTML = "<option value=''>Memuat bulan...</option>";
+    setStoreOptions([], "Memuat store...");
+    google.script.run.withSuccessHandler(function(months) {
+      if (req !== monthReqId) return;
+      monthMemo[year] = months || [];
+      fillMonths(monthMemo[year], "");
+      loadStores();
+      refreshMonthsBg(year);
+      setTimeout(prefetchStores, 1500);
+    }).withFailureHandler(function(err) {
+      if (req !== monthReqId) return;
+      document.getElementById("monthSelect").innerHTML = "<option value=''>Gagal memuat</option>";
+      loadStores();
+      showStatus("Gagal membaca folder bulan: " + esc(err.message), "error");
+    }).getMonthList(year, false);
+  }
+
+  // Perbarui daftar bulan di latar belakang; dropdown hanya diganti bila isinya berubah
+  function refreshMonthsBg(year) {
+    google.script.run.withSuccessHandler(function(months) {
+      months = months || [];
+      const old = monthMemo[year];
+      monthMemo[year] = months;
+      if (getYear() !== year || (old && JSON.stringify(old) === JSON.stringify(months))) return;
+      const cur = getMonthFolderId();
+      const stillThere = months.some(function(m) { return m.id === cur; });
+      fillMonths(months, stillThere ? cur : "");
+      if (!stillThere) loadStores();
+    }).withFailureHandler(function() {}).getMonthList(year, true);
   }
 
   // ==========================================================================
   // DAFTAR STORE (otomatis dari nama file Data Analysis di folder bulan terpilih)
   // ==========================================================================
   let storeReqId = 0;   // penanda permintaan terbaru, agar respon lama (ganti bulan cepat) diabaikan
+  const storeMemo = {}; // id folder bulan -> hasil getAvailableStores (cache di browser)
 
   function setStoreOptions(list, emptyText) {
     const sel = document.getElementById("storeSelect");
@@ -96,42 +166,73 @@
     if (prev && storeList.indexOf(prev) > -1) sel.value = prev;
   }
 
+  function monthLabelText() {
+    const ms = document.getElementById("monthSelect");
+    return (ms.options[ms.selectedIndex] ? ms.options[ms.selectedIndex].text : "") + " " + getYear();
+  }
+
+  function renderStores(res, mf) {
+    if (mf !== getMonthFolderId()) return;
+    setStoreOptions(res.stores || [], "Tidak ada file Data Analysis di bulan ini");
+    let msg = "<b>" + esc(monthLabelText()) + "</b>: " + (res.stores || []).length + " store ditemukan dari nama file Data Analysis.";
+    const dup = res.duplicates || [];
+    const sk = res.skipped || [];
+    const cp = res.copies || [];
+    if (cp.length) {
+      msg += "<br><span style=\"font-size:11.5px;\">" + cp.length + " file salinan (Copy of) tidak dimuat: " +
+        cp.slice(0, 5).map(esc).join(", ") + (cp.length > 5 ? ", ..." : "") + "</span>";
+    }
+    if (dup.length) {
+      msg += "<br><span style=\"font-size:11.5px;\">" + dup.length + " file ganda tidak dipakai: " +
+        dup.slice(0, 5).map(esc).join(", ") + (dup.length > 5 ? ", ..." : "") + "</span>";
+    }
+    if (sk.length) {
+      msg += "<br><span style=\"font-size:11.5px;\">" + sk.length + " file dilewati (nama tidak memuat \"Data Analysis\"): " +
+        sk.slice(0, 5).map(esc).join(", ") + (sk.length > 5 ? ", ..." : "") + "</span>";
+    }
+    if (!busy) showStatus(msg, "success");
+  }
+
   function loadStores() {
     const mf = getMonthFolderId();
     const req = ++storeReqId;
     if (!mf) { setStoreOptions([], "Pilih tahun & bulan dulu..."); return; }
-    setStoreOptions([], "Memuat store...");
-    const ms = document.getElementById("monthSelect");
-    const label = (ms.options[ms.selectedIndex] ? ms.options[ms.selectedIndex].text : "") + " " + getYear();
 
+    if (storeMemo[mf]) {          // sudah pernah dibuka -> langsung tampil
+      renderStores(storeMemo[mf], mf);
+      refreshStoresBg(mf);
+      return;
+    }
+    setStoreOptions([], "Memuat store...");
     google.script.run
       .withSuccessHandler(function(res) {
+        storeMemo[mf] = res;
         if (req !== storeReqId) return;
-        setStoreOptions(res.stores || [], "Tidak ada file Data Analysis di bulan ini");
-        let msg = "<b>" + esc(label) + "</b>: " + (res.stores || []).length + " store ditemukan dari nama file Data Analysis.";
-        const dup = res.duplicates || [];
-        const sk = res.skipped || [];
-        const cp = res.copies || [];
-        if (cp.length) {
-          msg += "<br><span style=\"font-size:11.5px;\">" + cp.length + " file salinan (Copy of) tidak dimuat: " +
-            cp.slice(0, 5).map(esc).join(", ") + (cp.length > 5 ? ", ..." : "") + "</span>";
-        }
-        if (dup.length) {
-          msg += "<br><span style=\"font-size:11.5px;\">" + dup.length + " file ganda tidak dipakai: " +
-            dup.slice(0, 5).map(esc).join(", ") + (dup.length > 5 ? ", ..." : "") + "</span>";
-        }
-        if (sk.length) {
-          msg += "<br><span style=\"font-size:11.5px;\">" + sk.length + " file dilewati (nama tidak memuat \"Data Analysis\"): " +
-            sk.slice(0, 5).map(esc).join(", ") + (sk.length > 5 ? ", ..." : "") + "</span>";
-        }
-        showStatus(msg, "info");
+        renderStores(res, mf);
+        refreshStoresBg(mf);
       })
       .withFailureHandler(function(err) {
         if (req !== storeReqId) return;
         setStoreOptions([], "Gagal memuat store");
         showStatus("Gagal membaca file store di folder bulan: " + esc(err.message), "error");
       })
-      .getAvailableStores(mf);
+      .getAvailableStores(mf, false);
+  }
+
+  // Baca ulang folder bulan di latar belakang; dropdown hanya diganti bila isinya berubah
+  const storeRefreshing = {};
+  function refreshStoresBg(mf) {
+    if (storeRefreshing[mf]) return;
+    storeRefreshing[mf] = true;
+    google.script.run
+      .withSuccessHandler(function(res) {
+        storeRefreshing[mf] = false;
+        const changed = JSON.stringify(storeMemo[mf]) !== JSON.stringify(res);
+        storeMemo[mf] = res;
+        if (changed) renderStores(res, mf);
+      })
+      .withFailureHandler(function() { storeRefreshing[mf] = false; })
+      .getAvailableStores(mf, true);
   }
 
   function getMonthFolderId() { return document.getElementById("monthSelect").value; }
@@ -220,7 +321,8 @@
         showStatus("Berhasil menyusun Statement Cost Control untuk <b>" + esc(res.storeName) + "</b> dalam <b>" + wall + " dtk</b>." +
           '<br><span style="font-size:11.5px;">Rincian (dtk): cari file ' + (T.cariFile || 0) + ' | buka file ' + (T.bukaFile || 0) +
           ' | In,TITO ' + (T.inTito || 0) + ' | Waste ' + (T.waste || 0) + ' | Variance ' + (T.variance || 0) +
-          ' | Penyusutan ' + (T.penyusutan || 0) + ' | Kitchen ' + (T.kitchen || 0) + ' | Finding ' + (T.finding || 0) + '</span>', "success");
+          ' | Penyusutan ' + (T.penyusutan || 0) + ' | Kitchen ' + (T.kitchen || 0) + ' | Finding ' + (T.finding || 0) + '</span>' +
+          (res.findingFile ? '<br><span style="font-size:11.5px;">File Finding: <b>' + esc(res.findingFile) + '</b></span>' : ''), "success");
         res.meta.mode = runMode;
         results = [res];
         document.getElementById("statementTitle").textContent = "Draft Statement - " + res.storeName + " (" + res.meta.periodLabel + ")";
