@@ -193,79 +193,6 @@
     .text-danger { color: var(--danger); font-weight: 700; }
     .empty-row { text-align: center; color: var(--muted); padding: 28px !important; background: #fff !important; }
 
-    /* ---------- Pengaturan (drawer) ---------- */
-    .hero-settings {
-      display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-family: inherit;
-      color: #fff; font-size: 12.5px; font-weight: 700; padding: 9px 15px; border-radius: 10px;
-      background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .28); transition: all .15s;
-    }
-    .hero-settings:hover { background: rgba(255, 255, 255, .22); transform: translateY(-1px); }
-    .hero-settings svg { width: 16px; height: 16px; }
-
-    .st-backdrop { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 50; }
-    .st-backdrop.open { opacity: 1; pointer-events: auto; }
-    .st-drawer {
-      position: fixed; top: 0; right: 0; bottom: 0; width: min(540px, 100vw); background: #fff; z-index: 51;
-      display: flex; flex-direction: column; box-shadow: -12px 0 40px rgba(15, 23, 42, .22);
-      transform: translateX(104%); transition: transform .25s cubic-bezier(.2, .8, .2, 1);
-    }
-    .st-drawer.open { transform: translateX(0); }
-    .st-head { display: flex; justify-content: space-between; align-items: flex-start; padding: 20px 22px 14px; border-bottom: 1px solid var(--line); }
-    .st-eyebrow { font-size: 11px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; color: var(--brand-2); }
-    .st-head h2 { margin: 4px 0 0; font-size: 19px; color: var(--ink); font-weight: 800; }
-    .st-close { border: none; background: #f1f5f9; width: 32px; height: 32px; border-radius: 9px; font-size: 20px; line-height: 1; cursor: pointer; color: var(--muted); }
-    .st-close:hover { background: #e2e8f0; color: var(--ink); }
-    .st-body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 16px 22px 0; }
-    .st-help { font-size: 12px; color: var(--muted); line-height: 1.55; margin: 0 0 12px; }
-    .st-add { display: flex; gap: 8px; margin-bottom: 12px; }
-    .st-add input { flex: 1; }
-    .st-btn { padding: 9px 16px; white-space: nowrap; }
-    .st-seg { display: inline-flex; padding: 3px; background: #f1f5f9; border-radius: 10px; margin-bottom: 12px; align-self: flex-start; }
-    .st-seg button { border: none; background: transparent; padding: 6px 14px; border-radius: 8px; font-size: 12px; font-weight: 700; color: var(--muted); cursor: pointer; font-family: inherit; }
-    .st-seg button.active { background: #fff; color: var(--brand); box-shadow: 0 1px 3px rgba(15, 23, 42, .12); }
-    .st-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-    .st-tools { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
-    .st-tools input { flex: 1; min-width: 130px; }
-    .st-count { font-size: 12px; font-weight: 800; color: var(--brand); background: var(--brand-soft); padding: 5px 11px; border-radius: 999px; white-space: nowrap; }
-    .st-summary { display: none; font-size: 12px; margin-bottom: 10px; gap: 12px; align-items: center; flex-wrap: wrap; }
-    .st-s { font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
-    .st-s::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #cbd5e1; }
-    .st-s.ok { color: #047857; } .st-s.ok::before { background: #10b981; }
-    .st-s.bad { color: #b91c1c; } .st-s.bad::before { background: #ef4444; }
-    .st-link { border: none; background: none; padding: 0; font-family: inherit; font-size: 12px; font-weight: 700; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
-    .st-link:hover { color: var(--brand-2); }
-    .st-list { flex: 1; min-height: 0; overflow: auto; list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
-    .st-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--line); }
-    .st-row:last-child { border-bottom: none; }
-    .st-row:hover { background: var(--brand-soft); }
-    .st-no { width: 26px; text-align: right; font-size: 11px; font-weight: 700; color: #94a3b8; flex: none; }
-    .st-dot { width: 8px; height: 8px; border-radius: 50%; background: #e2e8f0; flex: none; }
-    .st-dot.ok { background: #10b981; } .st-dot.bad { background: #ef4444; }
-    .st-name { flex: 1; font-size: 13px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .st-ic { border: none; background: transparent; color: #94a3b8; width: 28px; height: 28px; border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
-    .st-ic:hover { background: #e2e8f0; color: var(--ink); }
-    .st-del:hover { background: #fee2e2; color: #b91c1c; }
-    .st-edit { flex: 1; padding: 6px 9px; font-size: 13px; font-weight: 600; }
-    .st-empty { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12.5px; }
-    .st-bulk { flex: 1; min-height: 0; width: 100%; resize: none; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 12px; font-family: 'Cascadia Code', 'Consolas', monospace; font-size: 12.5px; line-height: 1.6; background: #fbfcfe; color: var(--ink); }
-    .st-bulk-meta { font-size: 11.5px; color: var(--muted); margin: 8px 0 0; }
-    .st-foot { border-top: 1px solid var(--line); padding: 12px 22px 16px; background: #f8fafc; margin-top: 14px; margin-left: -22px; margin-right: -22px; }
-    .st-foot-top { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 12px; }
-    .st-note { font-weight: 700; color: var(--muted); }
-    .st-note.dirty { color: #b45309; }
-    .st-note.dirty::before { content: "● "; }
-    .st-links { display: flex; gap: 14px; }
-    .st-foot-btns { display: flex; gap: 8px; justify-content: flex-end; }
-    .st-toast {
-      position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none; z-index: 60;
-      display: flex; align-items: center; gap: 14px; padding: 11px 16px; border-radius: 11px; font-size: 13px; font-weight: 600;
-      background: #0f172a; color: #fff; box-shadow: 0 10px 30px rgba(15, 23, 42, .3); transition: all .2s; max-width: calc(100vw - 32px);
-    }
-    .st-toast.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
-    .st-toast.ok { background: #065f46; } .st-toast.warn { background: #92400e; } .st-toast.error { background: #991b1b; }
-    .st-toast button { border: none; background: rgba(255, 255, 255, .18); color: #fff; font-weight: 800; font-size: 12px; padding: 4px 10px; border-radius: 7px; cursor: pointer; font-family: inherit; }
-    .st-toast button:hover { background: rgba(255, 255, 255, .3); }
-
     @media (max-width: 900px) {
       .control-panel { grid-template-columns: 1fr; }
       .control-group + .control-group { border-left: none; border-top: 1px solid var(--line); }
@@ -281,10 +208,6 @@
         <div class="eyebrow">Cost Control</div>
         <h1>Statement Cost Control Generator</h1>
       </div>
-      <button type="button" class="hero-settings" onclick="openSettings()" title="Atur daftar store">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
-        Pengaturan
-      </button>
     </div>
   </header>
 
@@ -292,21 +215,21 @@
     <section class="card control-panel">
       <!-- 1. Store & bulan -->
       <div class="control-group">
-        <div class="step-head"><span class="step-no">1</span>Store &amp; Bulan</div>
-        <label class="field-label" for="storeSelect">Store</label>
-        <select id="storeSelect">
-          <option value="">Memuat daftar store...</option>
-        </select>
-        <div class="row gap-top">
+        <div class="step-head"><span class="step-no">1</span>Tahun, Bulan &amp; Store</div>
+        <div class="row">
           <div style="width:38%;">
             <label class="field-label" for="yearSelect">Tahun</label>
             <select id="yearSelect" onchange="loadMonths()"></select>
           </div>
           <div style="flex:1;">
             <label class="field-label" for="monthSelect">Bulan</label>
-            <select id="monthSelect"></select>
+            <select id="monthSelect" onchange="loadStores()"></select>
           </div>
         </div>
+        <label class="field-label gap-top" for="storeSelect">Store <span style="font-weight:500;">(otomatis dari nama file Data Analysis bulan terpilih)</span></label>
+        <select id="storeSelect">
+          <option value="">Pilih tahun &amp; bulan dulu...</option>
+        </select>
       </div>
 
       <!-- 2. Periode -->
@@ -409,65 +332,6 @@
       </div>
     </section>
   </main>
-
-  <!-- ============ Pengaturan Store (drawer) ============ -->
-  <div id="stBackdrop" class="st-backdrop" onclick="closeSettings()"></div>
-  <aside id="stDrawer" class="st-drawer" role="dialog" aria-modal="true" aria-labelledby="stTitle" aria-hidden="true">
-    <div class="st-head">
-      <div>
-        <div class="st-eyebrow">Pengaturan</div>
-        <h2 id="stTitle">Daftar Store</h2>
-      </div>
-      <button type="button" class="st-close" onclick="closeSettings()" aria-label="Tutup">&times;</button>
-    </div>
-
-    <div class="st-body">
-      <p class="st-help">Atur store yang muncul di pilihan dan di mode batch. Nama ditulis HURUF BESAR dan harus sama dengan nama di file <b>DATA ANALYSIS - &lt;STORE&gt;</b> serta kolom STORE di file finding. Perubahan berlaku untuk semua pengguna web app ini.</p>
-
-      <div id="stAddBar" class="st-add">
-        <input type="text" id="stAddInput" placeholder="Tambah store, mis. CIPUTAT (boleh banyak, pisahkan koma/baris baru)" onkeydown="stAddKey(event)" autocomplete="off">
-        <button type="button" class="btn-primary st-btn" onclick="stAddFromInput()">Tambah</button>
-      </div>
-
-      <div class="st-seg" role="tablist">
-        <button type="button" id="stModeList" class="active" onclick="stSetMode('list')">Daftar</button>
-        <button type="button" id="stModeBulk" onclick="stSetMode('bulk')">Edit massal</button>
-      </div>
-
-      <!-- Mode daftar -->
-      <div id="stListWrap" class="st-pane">
-        <div class="st-tools">
-          <input type="text" id="stSearch" placeholder="Cari store..." oninput="stOnSearch(this.value)" autocomplete="off">
-          <span id="stCount" class="st-count">0 store</span>
-          <button type="button" class="btn-tool" onclick="stSort()" title="Urutkan A-Z">A-Z</button>
-          <button type="button" id="stCheckBtn" class="btn-tool" onclick="stValidate()" title="Cocokkan nama store dengan file di folder bulan yang dipilih di halaman utama">Cek file Drive</button>
-        </div>
-        <div id="stSummary" class="st-summary"></div>
-        <ul id="stList" class="st-list"></ul>
-      </div>
-
-      <!-- Mode edit massal -->
-      <div id="stBulkWrap" class="st-pane" style="display:none;">
-        <textarea id="stBulk" class="st-bulk" spellcheck="false" oninput="stBulkInput()" placeholder="Satu store per baris"></textarea>
-        <p class="st-bulk-meta"><span id="stBulkCount">0 store terbaca</span> &middot; satu store per baris (koma juga diterima). Duplikat dan baris kosong dibuang otomatis.</p>
-      </div>
-
-      <div class="st-foot">
-        <div class="st-foot-top">
-          <span id="stDirtyNote" class="st-note"></span>
-          <span class="st-links">
-            <button type="button" class="st-link" onclick="stCopyCode()">Salin sebagai kode</button>
-            <button type="button" class="st-link" onclick="stResetDefault()">Kembalikan default</button>
-          </span>
-        </div>
-        <div class="st-foot-btns">
-          <button type="button" id="stCancelBtn" class="btn-tool" onclick="stCancelChanges()" style="visibility:hidden;">Batalkan perubahan</button>
-          <button type="button" id="stSaveBtn" class="btn-primary st-btn" onclick="stSave()" disabled>Simpan</button>
-        </div>
-      </div>
-    </div>
-  </aside>
-  <div id="stToast" class="st-toast" role="status" aria-live="polite"></div>
 
   <?!= include('JavaScript'); ?>
 </body>

@@ -28,16 +28,7 @@
   // INISIALISASI
   // ==========================================================================
   window.onload = function() {
-    google.script.run.withSuccessHandler(function(stores) {
-      storeList = stores || [];
-      const select = document.getElementById("storeSelect");
-      select.innerHTML = "";
-      storeList.forEach(function(st) {
-        const opt = document.createElement("option");
-        opt.value = st; opt.textContent = st;
-        select.appendChild(opt);
-      });
-    }).getStoreList();
+    // Daftar store tidak dimuat di sini lagi: baru diisi setelah Tahun & Bulan terpilih (lihat loadStores).
 
     google.script.run.withSuccessHandler(function(years) {
       const sel = document.getElementById("yearSelect");
@@ -62,6 +53,7 @@
       sel.innerHTML = "";
       if (!months || months.length === 0) {
         sel.innerHTML = "<option value=''>Folder bulan tidak ditemukan</option>";
+        loadStores();
         return;
       }
       const nowIdx = new Date().getMonth();
@@ -72,10 +64,74 @@
         if (m.order === nowIdx) o.selected = true;
         sel.appendChild(o);
       });
+      loadStores();   // store mengikuti Tahun & Bulan yang terpilih
     }).withFailureHandler(function(err) {
       sel.innerHTML = "<option value=''>Gagal memuat</option>";
+      loadStores();
       showStatus("Gagal membaca folder bulan: " + err.message, "error");
     }).getMonthList(document.getElementById("yearSelect").value);
+  }
+
+  // ==========================================================================
+  // DAFTAR STORE (otomatis dari nama file Data Analysis di folder bulan terpilih)
+  // ==========================================================================
+  let storeReqId = 0;   // penanda permintaan terbaru, agar respon lama (ganti bulan cepat) diabaikan
+
+  function setStoreOptions(list, emptyText) {
+    const sel = document.getElementById("storeSelect");
+    const prev = sel.value;
+    storeList = list.slice();
+    sel.innerHTML = "";
+    if (!storeList.length) {
+      const o = document.createElement("option");
+      o.value = ""; o.textContent = emptyText || "Tidak ada store";
+      sel.appendChild(o);
+      return;
+    }
+    storeList.forEach(function(st) {
+      const o = document.createElement("option");
+      o.value = st; o.textContent = st;
+      sel.appendChild(o);
+    });
+    if (prev && storeList.indexOf(prev) > -1) sel.value = prev;
+  }
+
+  function loadStores() {
+    const mf = getMonthFolderId();
+    const req = ++storeReqId;
+    if (!mf) { setStoreOptions([], "Pilih tahun & bulan dulu..."); return; }
+    setStoreOptions([], "Memuat store...");
+    const ms = document.getElementById("monthSelect");
+    const label = (ms.options[ms.selectedIndex] ? ms.options[ms.selectedIndex].text : "") + " " + getYear();
+
+    google.script.run
+      .withSuccessHandler(function(res) {
+        if (req !== storeReqId) return;
+        setStoreOptions(res.stores || [], "Tidak ada file Data Analysis di bulan ini");
+        let msg = "<b>" + esc(label) + "</b>: " + (res.stores || []).length + " store ditemukan dari nama file Data Analysis.";
+        const dup = res.duplicates || [];
+        const sk = res.skipped || [];
+        const cp = res.copies || [];
+        if (cp.length) {
+          msg += "<br><span style=\"font-size:11.5px;\">" + cp.length + " file salinan (Copy of) tidak dimuat: " +
+            cp.slice(0, 5).map(esc).join(", ") + (cp.length > 5 ? ", ..." : "") + "</span>";
+        }
+        if (dup.length) {
+          msg += "<br><span style=\"font-size:11.5px;\">" + dup.length + " file ganda tidak dipakai: " +
+            dup.slice(0, 5).map(esc).join(", ") + (dup.length > 5 ? ", ..." : "") + "</span>";
+        }
+        if (sk.length) {
+          msg += "<br><span style=\"font-size:11.5px;\">" + sk.length + " file dilewati (nama tidak memuat \"Data Analysis\"): " +
+            sk.slice(0, 5).map(esc).join(", ") + (sk.length > 5 ? ", ..." : "") + "</span>";
+        }
+        showStatus(msg, "info");
+      })
+      .withFailureHandler(function(err) {
+        if (req !== storeReqId) return;
+        setStoreOptions([], "Gagal memuat store");
+        showStatus("Gagal membaca file store di folder bulan: " + esc(err.message), "error");
+      })
+      .getAvailableStores(mf);
   }
 
   function getMonthFolderId() { return document.getElementById("monthSelect").value; }
@@ -188,7 +244,7 @@
 
   function runAllStores() {
     if (busy) return;
-    if (storeList.length === 0) return alert("Daftar store kosong.");
+    if (storeList.length === 0) return alert("Tidak ada store dengan file Data Analysis pada bulan terpilih.");
     const inp = readInputs();
     if (!inp) return;
 
@@ -828,356 +884,6 @@
   function formatRpClient(num) {
     const n = Math.round(Number(num) || 0);
     return "Rp " + n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-  }
-
-  // ==========================================================================
-  // PENGATURAN STORE (drawer)
-  // ==========================================================================
-  const ST_MAX_NAME = 40;
-  const ST_ICON_EDIT = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
-  const ST_ICON_DEL = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>';
-
-  let stDraft = [];          // salinan kerja daftar store
-  let stSaved = [];          // daftar yang sedang aktif di server
-  let stIsCustom = false;
-  let stMode = "list";       // "list" | "bulk"
-  let stQuery = "";
-  let stEdit = -1;           // indeks baris yang sedang diedit
-  let stCheck = null;        // hasil cek Drive: { NAMA: {ok, file} }
-  let stCheckLabel = "";
-  let stOnlyMissing = false;
-  let stLoaded = false;
-  let stSaving = false;
-  let stToastTimer = null;
-
-  function stNorm(s) {
-    return String(s === null || s === undefined ? "" : s).replace(/\s+/g, " ").trim().toUpperCase().substring(0, ST_MAX_NAME);
-  }
-
-  function stParse(text) {
-    const out = [], seen = {};
-    String(text || "").split(/[\n,;]+/).forEach(function(p) {
-      const n = stNorm(p);
-      if (n && !seen[n]) { seen[n] = true; out.push(n); }
-    });
-    return out;
-  }
-
-  function stCurrent() {
-    return stMode === "bulk" ? stParse(document.getElementById("stBulk").value) : stDraft;
-  }
-
-  function stDirty() {
-    return JSON.stringify(stCurrent()) !== JSON.stringify(stSaved);
-  }
-
-  function openSettings() {
-    document.getElementById("stBackdrop").classList.add("open");
-    const dr = document.getElementById("stDrawer");
-    dr.classList.add("open");
-    dr.setAttribute("aria-hidden", "false");
-    stCheck = null; stOnlyMissing = false; stQuery = ""; stEdit = -1; stLoaded = false;
-    document.getElementById("stSearch").value = "";
-    document.getElementById("stList").innerHTML = '<li class="st-empty">Memuat pengaturan...</li>';
-    document.getElementById("stSaveBtn").disabled = true;
-
-    google.script.run
-      .withSuccessHandler(function(res) {
-        stDraft = res.stores.slice();
-        stSaved = res.stores.slice();
-        stIsCustom = !!res.isCustom;
-        stLoaded = true;
-        stSetMode("list", true);
-        setTimeout(function() { document.getElementById("stAddInput").focus(); }, 280);
-      })
-      .withFailureHandler(function(err) {
-        closeSettings(true);
-        showStatus("Gagal memuat pengaturan: " + esc(err.message), "error");
-      })
-      .getSettings();
-  }
-
-  function closeSettings(force) {
-    if (!force && stLoaded && stDirty() && !confirm("Ada perubahan yang belum disimpan. Tutup tanpa menyimpan?")) return;
-    document.getElementById("stBackdrop").classList.remove("open");
-    const dr = document.getElementById("stDrawer");
-    dr.classList.remove("open");
-    dr.setAttribute("aria-hidden", "true");
-  }
-
-  document.addEventListener("keydown", function(e) {
-    if (e.key === "Escape" && document.getElementById("stDrawer").classList.contains("open") && stEdit < 0) closeSettings();
-  });
-
-  function stSetMode(mode, silent) {
-    if (mode === stMode && !silent) return;
-    if (stMode === "bulk" && mode === "list" && !silent) stDraft = stParse(document.getElementById("stBulk").value);
-    stMode = mode;
-    if (mode === "bulk") document.getElementById("stBulk").value = stDraft.join("\n");
-    stEdit = -1;
-    document.getElementById("stModeList").classList.toggle("active", mode === "list");
-    document.getElementById("stModeBulk").classList.toggle("active", mode === "bulk");
-    document.getElementById("stAddBar").style.display = mode === "list" ? "flex" : "none";
-    document.getElementById("stListWrap").style.display = mode === "list" ? "flex" : "none";
-    document.getElementById("stBulkWrap").style.display = mode === "bulk" ? "flex" : "none";
-    stRender();
-  }
-
-  function stRender() {
-    if (stMode === "bulk") { stBulkInput(); return; }
-
-    const q = stNorm(stQuery);
-    let html = "", shown = 0;
-    stDraft.forEach(function(name, i) {
-      const chk = stCheck && stCheck[name];
-      if (q && name.indexOf(q) === -1) return;
-      if (stOnlyMissing && !(chk && !chk.ok)) return;
-      shown++;
-
-      if (i === stEdit) {
-        html += '<li class="st-row"><span class="st-no">' + (i + 1) + '</span>' +
-          '<input id="stEditInput" class="st-edit" type="text" maxlength="' + ST_MAX_NAME + '" value="' + esc(name) + '" ' +
-          'onkeydown="stEditKey(event,' + i + ')" onblur="stCommitEdit(' + i + ')"></li>';
-        return;
-      }
-      const dot = chk ? (chk.ok ? "ok" : "bad") : "";
-      const tip = chk ? (chk.ok ? "File ditemukan: " + chk.file : "File 'DATA ANALYSIS - " + name + "' tidak ditemukan di folder bulan terpilih") : "";
-      html += '<li class="st-row"><span class="st-no">' + (i + 1) + '</span><span class="st-dot ' + dot + '" title="' + esc(tip) + '"></span>' +
-        '<span class="st-name" title="' + esc(tip) + '" ondblclick="stStartEdit(' + i + ')">' + esc(name) + '</span>' +
-        '<button type="button" class="st-ic" title="Ubah nama" onclick="stStartEdit(' + i + ')">' + ST_ICON_EDIT + '</button>' +
-        '<button type="button" class="st-ic st-del" title="Hapus" onclick="stRemove(' + i + ')">' + ST_ICON_DEL + '</button></li>';
-    });
-    if (!shown) {
-      html = '<li class="st-empty">' + (stDraft.length
-        ? (stOnlyMissing ? "Semua store punya file di folder bulan ini." : "Tidak ada store yang cocok dengan pencarian.")
-        : "Belum ada store. Tambahkan lewat kolom di atas.") + "</li>";
-    }
-    document.getElementById("stList").innerHTML = html;
-
-    // Ringkasan hasil cek Drive
-    const sm = document.getElementById("stSummary");
-    if (stCheck) {
-      let ok = 0, bad = 0;
-      stDraft.forEach(function(n) { const c = stCheck[n]; if (c) { if (c.ok) ok++; else bad++; } });
-      sm.style.display = "flex";
-      sm.innerHTML = '<span class="st-s ok">' + ok + ' file ditemukan</span><span class="st-s bad">' + bad + ' belum ada file</span>' +
-        (stCheckLabel ? '<span style="color:#94a3b8;">· ' + esc(stCheckLabel) + '</span>' : "") +
-        (bad ? '<button type="button" class="st-link" onclick="stToggleMissing()">' + (stOnlyMissing ? "Tampilkan semua" : "Hanya yang belum ada") + "</button>" : "");
-    } else {
-      sm.style.display = "none";
-    }
-
-    if (stEdit >= 0) {
-      const inp = document.getElementById("stEditInput");
-      if (inp) { inp.focus(); inp.select(); }
-    }
-    stRefreshFooter();
-  }
-
-  function stRefreshFooter() {
-    const dirty = stLoaded && stDirty();
-    const note = document.getElementById("stDirtyNote");
-    note.textContent = dirty ? "Ada perubahan yang belum disimpan" : (stIsCustom ? "Memakai daftar kustom" : "Memakai daftar bawaan (CONFIG.STORES)");
-    note.className = "st-note" + (dirty ? " dirty" : "");
-    document.getElementById("stSaveBtn").disabled = !dirty || stSaving;
-    document.getElementById("stCancelBtn").style.visibility = dirty ? "visible" : "hidden";
-    document.getElementById("stCount").textContent = stCurrent().length + " store";
-  }
-
-  function stBulkInput() {
-    document.getElementById("stBulkCount").textContent = stParse(document.getElementById("stBulk").value).length + " store terbaca";
-    stRefreshFooter();
-  }
-
-  function stOnSearch(v) { stQuery = v; stRender(); }
-  function stToggleMissing() { stOnlyMissing = !stOnlyMissing; stRender(); }
-
-  function stAddKey(e) {
-    if (e.key === "Enter") { e.preventDefault(); stAddFromInput(); }
-  }
-
-  function stAddFromInput() {
-    const inp = document.getElementById("stAddInput");
-    const names = stParse(inp.value);
-    if (!names.length) { inp.focus(); return; }
-    let added = 0, dup = 0;
-    names.forEach(function(n) {
-      if (stDraft.indexOf(n) > -1) dup++;
-      else { stDraft.push(n); added++; }
-    });
-    inp.value = "";
-    stQuery = ""; stOnlyMissing = false;
-    document.getElementById("stSearch").value = "";
-    stRender();
-    const ul = document.getElementById("stList");
-    ul.scrollTop = ul.scrollHeight;
-    if (added && !dup) stToast(added + " store ditambahkan.", "ok");
-    else if (added) stToast(added + " ditambahkan, " + dup + " sudah ada.", "warn");
-    else stToast("Store sudah ada di daftar.", "warn");
-    inp.focus();
-  }
-
-  function stStartEdit(i) { stEdit = i; stRender(); }
-
-  function stEditKey(e, i) {
-    if (e.key === "Enter") { e.preventDefault(); stCommitEdit(i); }
-    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); stEdit = -1; stRender(); }
-  }
-
-  function stCommitEdit(i) {
-    if (stEdit !== i) return;
-    const inp = document.getElementById("stEditInput");
-    const val = inp ? stNorm(inp.value) : stDraft[i];
-    stEdit = -1;
-    if (!val) { stRender(); return; }
-    if (stDraft.some(function(n, k) { return k !== i && n === val; })) {
-      stToast(val + " sudah ada di daftar.", "warn");
-      stRender();
-      return;
-    }
-    stDraft[i] = val;
-    stRender();
-  }
-
-  function stRemove(i) {
-    const name = stDraft[i];
-    stDraft.splice(i, 1);
-    stEdit = -1;
-    stRender();
-    stToast(name + " dihapus.", "", "Urungkan", function() {
-      stDraft.splice(Math.min(i, stDraft.length), 0, name);
-      stRender();
-    });
-  }
-
-  function stSort() {
-    stDraft.sort();
-    stEdit = -1;
-    stRender();
-  }
-
-  function stCancelChanges() {
-    stDraft = stSaved.slice();
-    stEdit = -1;
-    if (stMode === "bulk") document.getElementById("stBulk").value = stDraft.join("\n");
-    stRender();
-    stToast("Perubahan dibatalkan.", "");
-  }
-
-  function applyStoreList(list) {
-    const sel = document.getElementById("storeSelect");
-    const prev = sel.value;
-    storeList = list.slice();
-    sel.innerHTML = "";
-    storeList.forEach(function(st) {
-      const o = document.createElement("option");
-      o.value = st; o.textContent = st;
-      sel.appendChild(o);
-    });
-    if (prev && storeList.indexOf(prev) > -1) sel.value = prev;
-  }
-
-  function stSave() {
-    if (stSaving) return;
-    const list = stCurrent().slice();
-    if (!list.length) return stToast("Daftar store tidak boleh kosong.", "warn");
-    stSaving = true;
-    const btn = document.getElementById("stSaveBtn");
-    btn.disabled = true; btn.textContent = "Menyimpan...";
-
-    google.script.run
-      .withSuccessHandler(function(res) {
-        stSaving = false; btn.textContent = "Simpan";
-        stDraft = res.stores.slice(); stSaved = res.stores.slice(); stIsCustom = true;
-        if (stMode === "bulk") document.getElementById("stBulk").value = stDraft.join("\n");
-        applyStoreList(stSaved);
-        stRender();
-        stToast("Tersimpan: " + stSaved.length + " store aktif.", "ok");
-      })
-      .withFailureHandler(function(err) {
-        stSaving = false; btn.textContent = "Simpan";
-        stRefreshFooter();
-        stToast("Gagal menyimpan: " + err.message, "error");
-      })
-      .saveStores(list);
-  }
-
-  function stResetDefault() {
-    if (!confirm("Kembalikan daftar store ke default (CONFIG.STORES di kode)? Daftar kustom akan dihapus.")) return;
-    google.script.run
-      .withSuccessHandler(function(res) {
-        stDraft = res.stores.slice(); stSaved = res.stores.slice(); stIsCustom = false;
-        stCheck = null; stOnlyMissing = false;
-        if (stMode === "bulk") document.getElementById("stBulk").value = stDraft.join("\n");
-        applyStoreList(stSaved);
-        stRender();
-        stToast("Dikembalikan ke daftar bawaan (" + stSaved.length + " store).", "ok");
-      })
-      .withFailureHandler(function(err) { stToast("Gagal mengembalikan: " + err.message, "error"); })
-      .resetStores();
-  }
-
-  function stValidate() {
-    const mf = getMonthFolderId();
-    if (!mf) return stToast("Pilih tahun dan bulan di halaman utama dulu.", "warn");
-    if (stMode === "bulk") stSetMode("list");
-    const btn = document.getElementById("stCheckBtn");
-    btn.disabled = true; btn.textContent = "Memeriksa...";
-    const ms = document.getElementById("monthSelect");
-    const label = (ms.options[ms.selectedIndex] ? ms.options[ms.selectedIndex].text : "") + " " + getYear();
-
-    google.script.run
-      .withSuccessHandler(function(rows) {
-        btn.disabled = false; btn.textContent = "Cek file Drive";
-        stCheck = {};
-        rows.forEach(function(r) { stCheck[r.name] = r; });
-        stCheckLabel = label;
-        stOnlyMissing = false;
-        stRender();
-      })
-      .withFailureHandler(function(err) {
-        btn.disabled = false; btn.textContent = "Cek file Drive";
-        stToast("Gagal memeriksa Drive: " + err.message, "error");
-      })
-      .validateStores(mf, stDraft);
-  }
-
-  // Salin daftar sebagai blok kode untuk ditempel ke CONFIG.STORES di Code.gs
-  function stCopyCode() {
-    const list = stCurrent();
-    if (!list.length) return stToast("Daftar masih kosong.", "warn");
-    const rows = [];
-    for (let i = 0; i < list.length; i += 5) {
-      rows.push("    " + list.slice(i, i + 5).map(function(n) { return '"' + n.replace(/"/g, '\\"') + '"'; }).join(", "));
-    }
-    const code = "STORES: [\n" + rows.join(",\n") + "\n  ]";
-    const ta = document.createElement("textarea");
-    ta.value = code;
-    ta.style.position = "fixed"; ta.style.opacity = "0";
-    document.body.appendChild(ta);
-    ta.select();
-    let ok = false;
-    try { ok = document.execCommand("copy"); } catch (e) {}
-    ta.remove();
-    stToast(ok ? "Kode STORES disalin. Tempel ke CONFIG di Code.gs." : "Gagal menyalin otomatis.", ok ? "ok" : "error");
-  }
-
-  function stToast(msg, type, actionLabel, actionFn) {
-    const t = document.getElementById("stToast");
-    t.className = "st-toast show " + (type || "");
-    t.textContent = "";
-    const sp = document.createElement("span");
-    sp.textContent = msg;
-    t.appendChild(sp);
-    if (actionLabel) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.textContent = actionLabel;
-      b.onclick = function() { actionFn(); t.className = "st-toast"; };
-      t.appendChild(b);
-    }
-    clearTimeout(stToastTimer);
-    stToastTimer = setTimeout(function() { t.className = "st-toast"; }, actionLabel ? 6000 : 3200);
   }
 
 </script>

@@ -8,31 +8,16 @@
 
 const CONFIG = {
   // Folder data analysis: root > 2025 / 2026 > "2026 - Januari" > file spreadsheet per store
-  // Nama file TIDAK perlu memakai prefix tertentu: cukup memuat nama store (huruf besar/kecil bebas).
+  // Nama store DIAMBIL OTOMATIS dari nama file (bagian setelah "Data Analysis", tahun & bulan dibuang), mis.:
+  //   "DATA ANALYSIS - KELAPA DUA"                        -> KELAPA DUA
+  //   "DATA ANALYSIS L&D - SERANG"                        -> SERANG (L&D)
+  //   "32. Data Analysis - 2026 - Desember - Bojong Sari" -> BOJONG SARI
+  // Store baru cukup ditaruh file-nya di folder bulan; tidak perlu didaftarkan di kode.
   ROOT_FOLDER_ID: "1d6SIwk4rwlt5YeaQO-AVJEeni0y6Z3YB",
 
   // Folder finding: root > 2026 > file spreadsheet "2026 - November"
   FINDING_ROOT_FOLDER_ID: "1nSNdRVzE58lvDUgxU0iDFVWhW3DaUI-v",
-  FINDING_SHEETS: ["REGION 1", "REGION 2"],
-
-  // Daftar store BAWAAN (HURUF BESAR). Ejaan harus sama dengan nama store di nama file spreadsheet
-  // dan dengan kolom STORE di file finding. Daftar aktif bisa diubah lewat menu Pengaturan di web app
-  // (disimpan di Script Properties). Daftar ini dipakai saat belum ada pengaturan atau saat "Kembalikan default".
-  // CATATAN: store yang namanya saling mengandung (mis. CIKARANG & MEGA CIKARANG, KARAWANG & KARAWANG KOSAMBI)
-  // harus didaftarkan berpasangan agar file tidak salah terbaca.
-  STORES: [
-    "HARAPAN INDAH", "JELAMBAR", "PONDOK UNGU", "GRAND WISATA", "RA KARTINI",
-    "PETUKANGAN", "KALIDERES", "GREEN VILLE", "PEKAYON", "JATIASIH",
-    "JABABEKA", "JAGAKARSA", "JATIWARINGIN", "BUARAN", "TAMBUN",
-    "SAWANGAN", "SEMANAN", "KARANG SATRIA", "CIJANTUNG", "CITRA RAYA",
-    "CILEDUG", "BINTARO", "CIOMAS", "TAJUR", "CIRENDEU",
-    "KARAWANG", "MERUYA", "PEJATEN", "CIBINONG", "CIANGSANA",
-    "BINTARA", "BOJONGSARI", "TOLE ISKANDAR", "CINERE", "CIPAYUNG",
-    "MODERNLAND", "CIKARANG", "GRAHA RAYA", "PULOGEBANG", "PAMULANG",
-    "KARAWACI", "RADAR AURI", "SUKARAJA", "CIPONDOH", "MEGA CIKARANG",
-    "SERUA", "KARAWANG KOSAMBI", "SUBANG", "PURWAKARTA", "BALARAJA",
-    "CILEGON", "CIKAMPEK", "SERANG"
-  ]
+  FINDING_SHEETS: ["REGION 1", "REGION 2"]
 };
 
 const MONTH_LABEL = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli",
@@ -40,6 +25,7 @@ const MONTH_LABEL = ["Januari", "Februari", "Maret", "April", "Mei", "Juni", "Ju
 const MONTH_ALIAS = [["JANUARI", "JANUARY"], ["FEBRUARI", "FEBRUARY"], ["MARET", "MARCH"], ["APRIL"],
                      ["MEI", "MAY"], ["JUNI", "JUNE"], ["JULI", "JULY"], ["AGUSTUS", "AUGUST"],
                      ["SEPTEMBER"], ["OKTOBER", "OCTOBER"], ["NOVEMBER"], ["DESEMBER", "DECEMBER"]];
+const LD_SUFFIX = " (L&D)";
 
 function doGet() {
   return HtmlService.createTemplateFromFile('Index')
@@ -54,94 +40,154 @@ function include(filename) {
 
 /**
  * ============================================================================
- * NAVIGASI FOLDER DRIVE
+ * NAMA STORE DARI NAMA FILE
  * ============================================================================
  */
-function getStoreList() {
-  return getActiveStores_();
-}
-
-/**
- * ============================================================================
- * PENGATURAN STORE
- * CONFIG.STORES = daftar bawaan (konstanta di kode, tidak bisa diubah saat runtime).
- * Daftar yang diinput lewat menu Pengaturan disimpan di Script Properties dan, bila ada,
- * dipakai menggantikan daftar bawaan.
- * ============================================================================
- */
-const SETTINGS_STORES_KEY = "STORES_JSON";
-const SETTINGS_MAX_STORES = 300;
-const SETTINGS_MAX_NAME = 40;
-const SETTINGS_MAX_JSON = 8500;   // batas aman nilai Script Properties (9 KB)
-
-function cleanStoreName_(s) {
-  return String(s === null || s === undefined ? "" : s).replace(/\s+/g, " ").trim().toUpperCase().substring(0, SETTINGS_MAX_NAME);
-}
-
-function cleanStoreList_(list) {
-  const out = [];
-  const seen = {};
-  (Array.isArray(list) ? list : []).forEach(function(raw) {
-    const nm = cleanStoreName_(raw);
-    if (!nm || seen[nm]) return;
-    seen[nm] = true;
-    out.push(nm);
-  });
-  return out;
-}
-
-function getCustomStores_() {
-  const raw = PropertiesService.getScriptProperties().getProperty(SETTINGS_STORES_KEY);
-  if (!raw) return null;
-  try {
-    const list = cleanStoreList_(JSON.parse(raw));
-    return list.length ? list : null;
-  } catch (e) {
-    return null;
-  }
-}
-
-// Daftar store yang dipakai aplikasi: kustom (jika ada), kalau tidak, bawaan
-function getActiveStores_() {
-  return getCustomStores_() || cleanStoreList_(CONFIG.STORES);
-}
-
-function getSettings() {
-  const custom = getCustomStores_();
-  return {
-    stores: custom || cleanStoreList_(CONFIG.STORES),
-    defaults: cleanStoreList_(CONFIG.STORES),
-    isCustom: !!custom
-  };
-}
-
-function saveStores(list) {
-  const clean = cleanStoreList_(list);
-  if (clean.length === 0) throw new Error("Daftar store tidak boleh kosong.");
-  if (clean.length > SETTINGS_MAX_STORES) throw new Error("Maksimal " + SETTINGS_MAX_STORES + " store.");
-  const json = JSON.stringify(clean);
-  if (json.length > SETTINGS_MAX_JSON) throw new Error("Daftar terlalu panjang untuk disimpan. Kurangi jumlah store atau panjang nama.");
-  PropertiesService.getScriptProperties().setProperty(SETTINGS_STORES_KEY, json);
-  return { stores: clean, isCustom: true };
-}
-
-function resetStores() {
-  PropertiesService.getScriptProperties().deleteProperty(SETTINGS_STORES_KEY);
-  return { stores: cleanStoreList_(CONFIG.STORES), isCustom: false };
-}
-
-// Cek apakah tiap store punya file spreadsheet yang namanya memuat nama store di folder bulan terpilih
-function validateStores(monthFolderId, list) {
-  if (!monthFolderId) throw new Error("Pilih tahun dan bulan di halaman utama terlebih dahulu.");
-  const map = getMonthFileMap_(monthFolderId, true);
-  return cleanStoreList_(list).map(function(nm) {
-    const hit = findStoreFileInMap_(map, nm);
-    return { name: nm, ok: !!hit, file: hit ? hit.name : "" };
-  });
-}
-
 function norm_(s) {
   return String(s || "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
+}
+
+// Kunci pembanding tanpa spasi: "BOJONG SARI" = "BOJONGSARI", "JATI ASIH" = "JATIASIH"
+function compactKey_(s) {
+  return norm_(s).replace(/ /g, "");
+}
+
+function isMonthWord_(w) {
+  const u = String(w || "").toUpperCase();
+  for (let i = 0; i < MONTH_ALIAS.length; i++) {
+    if (MONTH_ALIAS[i].indexOf(u) > -1) return true;
+  }
+  return false;
+}
+
+const FN_SEP_ = "[\\s\\-_:.,|/\\u2013\\u2014]";
+
+// Ambil nama store dari nama file. Hasil null bila nama file tidak memuat "Data Analysis".
+// { name: "SERANG", ld: true, label: "SERANG (L&D)", copy: false }
+function parseStoreFromFileName_(fileName) {
+  let s = String(fileName || "").replace(/\.(xlsx|xls|csv)$/i, "").replace(/\s+/g, " ").trim();
+
+  const m = s.match(/data\s*analy[sz][ie]s/i);
+  if (!m) return null;
+  const prefix = s.substring(0, m.index);
+  let rest = s.substring(m.index + m[0].length);
+
+  let copy = /copy of|salinan/i.test(prefix);
+  let ld = /L\s*&\s*D/i.test(prefix);
+
+  // "(1)" di akhir = salinan otomatis Drive
+  if (/\(\d+\)\s*$/.test(rest)) { copy = true; rest = rest.replace(/\s*\(\d+\)\s*$/, ""); }
+
+  // Buang di depan: pemisah, "L&D", tahun, nama bulan (berulang, mis. " - 2026 - Desember - ")
+  const lead = new RegExp("^" + FN_SEP_ + "+");
+  let guard = 0, changed = true;
+  while (changed && guard++ < 10) {
+    changed = false;
+    rest = rest.replace(lead, "");
+    let mm;
+    if ((mm = rest.match(/^L\s*(&|AND)\s*D(?![A-Za-z0-9])/i))) { ld = true; rest = rest.substring(mm[0].length); changed = true; continue; }
+    if ((mm = rest.match(/^(19|20)\d{2}(?![0-9])/))) { rest = rest.substring(mm[0].length); changed = true; continue; }
+    if ((mm = rest.match(/^([A-Za-z]+)(?![A-Za-z0-9])/)) && isMonthWord_(mm[1])) { rest = rest.substring(mm[0].length); changed = true; continue; }
+  }
+
+  // Buang di belakang: pemisah, tahun, nama bulan (jaga-jaga bila formatnya "... - SERANG - Desember 2026")
+  const trail = new RegExp(FN_SEP_ + "+$");
+  guard = 0; changed = true;
+  while (changed && guard++ < 10) {
+    changed = false;
+    rest = rest.replace(trail, "");
+    let mm;
+    if ((mm = rest.match(/(^|[^A-Za-z0-9])((19|20)\d{2})$/))) { rest = rest.substring(0, rest.length - mm[2].length); changed = true; continue; }
+    if ((mm = rest.match(/(^|[^A-Za-z0-9])([A-Za-z]+)$/)) && isMonthWord_(mm[2]) && rest.length > mm[2].length) {
+      rest = rest.substring(0, rest.length - mm[2].length); changed = true; continue;
+    }
+  }
+
+  const name = rest.replace(/\s+/g, " ").trim().toUpperCase();
+  if (!name) return null;
+  return { name: name, ld: ld, label: name + (ld ? LD_SUFFIX : ""), copy: copy };
+}
+
+// Semua Google Sheet di folder bulan (cache 10 menit)
+function getMonthFiles_(monthFolderId, forceRefresh) {
+  const cache = CacheService.getScriptCache();
+  const key = "MF3_" + monthFolderId;
+  if (!forceRefresh) {
+    const hit = cache.get(key);
+    if (hit) { try { return JSON.parse(hit); } catch (e) {} }
+  }
+  const files = [];
+  const it = DriveApp.getFolderById(monthFolderId).getFilesByType(MimeType.GOOGLE_SHEETS);
+  while (it.hasNext()) {
+    const f = it.next();
+    files.push({ id: f.getId(), name: f.getName(), updated: f.getLastUpdated().getTime() });
+  }
+  try { cache.put(key, JSON.stringify(files), 600); } catch (e) {}
+  return files;
+}
+
+// Indeks store untuk satu folder bulan: label store -> file.
+// File salinan ("Copy of ...", "Salinan ...", "... (1)") diabaikan.
+// Bila satu store masih punya beberapa file: yang paling baru diubah yang dipakai.
+function getMonthStoreIndex_(monthFolderId, forceRefresh) {
+  const files = getMonthFiles_(monthFolderId, forceRefresh);
+  const groups = {};
+  const skipped = [];
+  const copies = [];
+  files.forEach(function(f) {
+    const p = parseStoreFromFileName_(f.name);
+    if (!p) { skipped.push(f.name); return; }
+    if (p.copy) { copies.push(f.name); return; }   // file salinan ("Copy of ...", "... (1)") tidak dimuat
+    const k = (p.ld ? "LD|" : "") + compactKey_(p.name);
+    (groups[k] = groups[k] || []).push({ file: f, p: p });
+  });
+
+  const index = {};
+  const duplicates = [];
+  Object.keys(groups).forEach(function(k) {
+    const list = groups[k].sort(function(a, b) {
+      if (a.p.copy !== b.p.copy) return a.p.copy ? 1 : -1;
+      return (b.file.updated || 0) - (a.file.updated || 0);
+    });
+    const best = list[0];
+    index[best.p.label] = { id: best.file.id, name: best.file.name, store: best.p.name, ld: best.p.ld };
+    for (let i = 1; i < list.length; i++) duplicates.push(list[i].file.name + " (dipakai: " + best.file.name + ")");
+  });
+
+  const stores = Object.keys(index).sort(function(a, b) { return a < b ? -1 : a > b ? 1 : 0; });
+  return { index: index, stores: stores, skipped: skipped, copies: copies, duplicates: duplicates };
+}
+
+// Daftar store untuk dropdown: langsung dari nama file di folder bulan terpilih
+function getAvailableStores(monthFolderId) {
+  if (!monthFolderId) return { stores: [], skipped: [], copies: [], duplicates: [] };
+  const r = getMonthStoreIndex_(monthFolderId, true);
+  return { stores: r.stores, skipped: r.skipped, copies: r.copies, duplicates: r.duplicates };
+}
+
+function resolveStoreFile_(storeName, monthFolderId) {
+  let r = getMonthStoreIndex_(monthFolderId, false);
+  let hit = r.index[storeName];
+  if (!hit) {   // cache bisa basi (file baru/diganti nama): baca ulang folder sekali
+    r = getMonthStoreIndex_(monthFolderId, true);
+    hit = r.index[storeName];
+  }
+  if (!hit) {
+    throw new Error("File Data Analysis untuk store '" + storeName + "' tidak ditemukan di folder bulan ini. Store yang ada: " +
+                    (r.stores.join(", ") || "(folder kosong)"));
+  }
+  return hit;
+}
+
+// Cocokkan nama store di kolom STORE file Finding (tanpa peduli spasi).
+// Store L&D hanya cocok dengan baris yang juga bertanda L&D (mis. "SERANG L&D" / "L&D SERANG").
+function findingStoreMatches_(rowStoreNorm, storeLabel) {
+  const isLd = storeLabel.slice(-LD_SUFFIX.length) === LD_SUFFIX;
+  const base = compactKey_(isLd ? storeLabel.slice(0, -LD_SUFFIX.length) : storeLabel);
+  const padded = " " + rowStoreNorm + " ";
+  const rowLd = padded.indexOf(" L D ") > -1;
+  const rowBase = rowLd ? padded.replace(" L D ", " ").replace(/ /g, "") : rowStoreNorm.replace(/ /g, "");
+  return rowLd === isLd && rowBase === base;
 }
 
 function monthIndexFromName_(name) {
@@ -177,64 +223,6 @@ function getMonthList(year) {
     if (idx > -1) out.push({ id: f.getId(), label: MONTH_LABEL[idx], order: idx });
   }
   return out.sort(function(a, b) { return a.order - b.order; });
-}
-
-// Peta semua Google Sheet di folder bulan (cache 10 menit)
-function getMonthFileMap_(monthFolderId, forceRefresh) {
-  const cache = CacheService.getScriptCache();
-  const key = "MF2_" + monthFolderId;
-  if (!forceRefresh) {
-    const hit = cache.get(key);
-    if (hit) return JSON.parse(hit);
-  }
-  const map = {};
-  const it = DriveApp.getFolderById(monthFolderId).getFilesByType(MimeType.GOOGLE_SHEETS);
-  while (it.hasNext()) {
-    const f = it.next();
-    map[norm_(f.getName())] = { id: f.getId(), name: f.getName(), updated: f.getLastUpdated().getTime() };
-  }
-  try { cache.put(key, JSON.stringify(map), 600); } catch (e) {}
-  return map;
-}
-
-// Cari file store berdasarkan nama store yang terkandung di nama file (tanpa peduli prefix / huruf besar-kecil).
-// Nama store dicocokkan sebagai kata utuh. Jika file juga memuat nama store lain yang LEBIH PANJANG
-// dan mengandung nama ini (mis. KARAWANG vs KARAWANG KOSAMBI), file itu dianggap milik store yang lebih panjang.
-// Bila masih ada beberapa kandidat: pilih yang kata tambahannya paling sedikit, lalu yang paling baru diubah.
-function findStoreFileInMap_(map, storeName) {
-  const target = norm_(storeName);
-  if (!target) return null;
-  const tPad = " " + target + " ";
-  const longer = getActiveStores_().map(norm_).filter(function(s) {
-    return s.length > target.length && (" " + s + " ").indexOf(tPad) > -1;
-  });
-  const tWords = target.split(" ").length;
-
-  let best = null, bestExtra = 999;
-  Object.keys(map).forEach(function(k) {
-    const padded = " " + k + " ";
-    if (padded.indexOf(tPad) === -1) return;
-    for (let i = 0; i < longer.length; i++) {
-      if (padded.indexOf(" " + longer[i] + " ") > -1) return;   // milik store yang lebih panjang
-    }
-    const extra = k.split(" ").length - tWords;                 // jumlah kata selain nama store
-    const e = map[k];
-    if (!best || extra < bestExtra || (extra === bestExtra && (e.updated || 0) > (best.updated || 0))) {
-      best = e; bestExtra = extra;
-    }
-  });
-  return best;
-}
-
-function resolveStoreFile_(storeName, monthFolderId) {
-  const map = getMonthFileMap_(monthFolderId, false);
-  const hit = findStoreFileInMap_(map, storeName);
-  if (!hit) {
-    const names = Object.keys(map).map(function(k) { return map[k].name; });
-    throw new Error("Tidak ada file spreadsheet yang namanya memuat '" + storeName + "' di folder bulan ini. File yang ada: " +
-                    (names.join(", ") || "(folder kosong)"));
-  }
-  return hit;
 }
 
 // File finding: root finding > folder tahun > file "2026 - November"
@@ -346,7 +334,7 @@ function warmFindingCache(year, monthIdx) {
 }
 
 function refreshFileIndex(monthFolderId) {
-  getMonthFileMap_(monthFolderId, true);
+  getMonthFiles_(monthFolderId, true);
   return true;
 }
 
@@ -357,10 +345,11 @@ function testResolve() {
   const months = getMonthList(years[0]);
   Logger.log("Bulan: " + JSON.stringify(months));
   if (!months.length) return;
-  getActiveStores_().forEach(function(s) {
-    try { Logger.log("OK    " + s + " -> " + resolveStoreFile_(s, months[0].id).name); }
-    catch (e) { Logger.log("GAGAL " + s + " -> " + e.message); }
-  });
+  const idx = getMonthStoreIndex_(months[0].id, true);
+  idx.stores.forEach(function(s) { Logger.log("STORE " + s + " <- " + idx.index[s].name); });
+  idx.skipped.forEach(function(n) { Logger.log("LEWATI (bukan Data Analysis) " + n); });
+  idx.copies.forEach(function(n) { Logger.log("LEWATI (file salinan) " + n); });
+  idx.duplicates.forEach(function(n) { Logger.log("DUPLIKAT " + n); });
   try { Logger.log("Finding -> " + resolveFindingFile_(Number(years[0]), months[0].order).name); }
   catch (e) { Logger.log("Finding GAGAL -> " + e.message); }
 }
@@ -892,10 +881,9 @@ function getStoreFindings(storeName, year, monthIdx, startDay, endDay) {
     return result;
   }
 
-  const target = norm_(storeName);
   let noDate = 0;
   const mine = pack.rows.filter(function(r) {
-    if (r.store !== target) return false;
+    if (!findingStoreMatches_(r.store, storeName)) return false;
     if (typeof r.date !== "number") { noDate++; return false; }
     return r.date >= startDay && r.date <= endDay;
   });
