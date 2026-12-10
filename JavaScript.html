@@ -2,6 +2,7 @@
   let storeList = [];
   let activeWeekName = "Week 1";
   let periodMode = "weekly"; // "weekly" | "monthly"
+  let customPeriod = false;  // true saat rentang tanggal diisi manual
   let varpenMode = "both";   // "both" | "variance" | "penyusutan"
   let runMode = "weekly";    // mode yang dipakai saat Generate ditekan
   let results = [];          // hasil per store (single = 1 item, batch = banyak)
@@ -12,12 +13,13 @@
   const FILTER_LABELS = {
     inTito: "In, TITO",
     waste: "Waste",
+    process: "Process - Management",
     variance: "Variance Usage",
     penyusutan: "Penyusutan",
     kitchen: "Kitchen Supplies - SO",
     finding: "Finding"
   };
-  const OPS_KEYS = ["inTito", "waste", "variance", "penyusutan", "kitchen"];
+  const OPS_KEYS = ["inTito", "waste", "process", "variance", "penyusutan", "kitchen"];
   const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII"];
   const TITLE_RE = /^STATEMENT COST CONTROL - (WEEKLY|MONTHLY) EVALUATION REPORT$/;
   function reportTitle(mode) {
@@ -250,6 +252,7 @@
     document.getElementById("startDate").value = start;
     document.getElementById("endDate").value = end;
     activeWeekName = label;
+    customPeriod = false;
     periodMode = (label === "Bulan") ? "monthly" : "weekly";
     document.querySelectorAll(".preset-btn").forEach(function(b) { b.classList.remove("active"); });
     if (btnEl) btnEl.classList.add("active");
@@ -257,16 +260,22 @@
 
   function onManualDateChange() {
     document.querySelectorAll(".preset-btn").forEach(function(b) { b.classList.remove("active"); });
-    const s = document.getElementById("startDate").value;
-    const e = document.getElementById("endDate").value;
-    activeWeekName = "Custom (Tgl " + s + "-" + e + ")";
+    customPeriod = true;
     periodMode = "weekly";
+  }
+
+  // Label rentang manual: "Tanggal 5" atau "Tanggal 1 s.d. 15"
+  function customRangeText() {
+    const s = parseInt(document.getElementById("startDate").value, 10);
+    const e = parseInt(document.getElementById("endDate").value, 10);
+    if (isNaN(s) || isNaN(e)) return "Tanggal -";
+    return s === e ? "Tanggal " + s : "Tanggal " + s + " s.d. " + e;
   }
 
   function getPeriodLabel() {
     const ms = document.getElementById("monthSelect");
     const monthTxt = ms.options[ms.selectedIndex] ? ms.options[ms.selectedIndex].text : "";
-    const label = periodMode === "monthly" ? "Bulanan" : activeWeekName;
+    const label = customPeriod ? customRangeText() : (periodMode === "monthly" ? "Bulanan" : activeWeekName);
     return label + " - " + monthTxt + " " + getYear();
   }
 
@@ -275,6 +284,57 @@
     bar.className = "status-bar status-" + type;
     bar.innerHTML = msg;
     bar.style.display = "block";
+  }
+
+
+  // ==========================================================================
+  // LOADING: GELAS JUS BUAH (terisi penuh)
+  // ==========================================================================
+  let juiceTimer = null, juiceLevel = 0, juiceAuto = false;
+
+  function setJuiceLevel(p) {
+    juiceLevel = Math.max(0, Math.min(100, p));
+    const liquid = document.getElementById("jLiquid");
+    // interior gelas: y=40 (penuh) s/d y=240 (kosong)
+    if (liquid) liquid.style.transform = "translateY(" + (240 - (juiceLevel / 100) * 198) + "px)";
+    const pct = document.getElementById("juicePct");
+    if (pct) pct.textContent = Math.round(juiceLevel) + "%";
+  }
+
+  // pct = angka 0-100 (batch) atau null -> terisi otomatis perlahan (single store)
+  function showJuiceLoader(title, sub, pct) {
+    const ov = document.getElementById("juiceOverlay");
+    ov.classList.remove("full");
+    document.getElementById("juiceTitle").textContent = title || "Meracik statement...";
+    document.getElementById("juiceSub").textContent = sub || "";
+    clearInterval(juiceTimer);
+    setJuiceLevel(0);
+    ov.classList.add("show");
+    juiceAuto = (pct === null || pct === undefined);
+    if (juiceAuto) {
+      // mendekati 92% secara bertahap; 100% baru saat data selesai
+      juiceTimer = setInterval(function() { setJuiceLevel(juiceLevel + (92 - juiceLevel) * 0.045); }, 400);
+      setTimeout(function() { if (juiceAuto) setJuiceLevel(8); }, 50);
+    } else {
+      setTimeout(function() { setJuiceLevel(pct); }, 50);
+    }
+  }
+
+  function updateJuiceLoader(sub, pct) {
+    if (sub !== undefined && sub !== null) document.getElementById("juiceSub").textContent = sub;
+    if (pct !== undefined && pct !== null) setJuiceLevel(pct);
+  }
+
+  // Gelas diisi sampai penuh, sebentar ditampilkan, lalu ditutup
+  function hideJuiceLoader(done) {
+    const ov = document.getElementById("juiceOverlay");
+    clearInterval(juiceTimer);
+    juiceAuto = false;
+    if (!done) { ov.classList.remove("show", "full"); return; }
+    setJuiceLevel(100);
+    document.getElementById("juiceTitle").textContent = "Selesai! Statement siap";
+    ov.classList.add("full");
+    setTimeout(function() { ov.classList.remove("show", "full"); }, 900);
   }
 
   function setBusy(b) {
@@ -303,6 +363,7 @@
     if (!inp) return;
 
     setBusy(true);
+    showJuiceLoader("Meracik statement...", storeName + " - menarik data dari Data Analysis");
     showStatus("Sedang menarik data & menyusun Statement Cost Control untuk <b>" + esc(storeName) + "</b>...", "info");
     document.getElementById("statementSection").style.display = "none";
     document.getElementById("evidenceSection").style.display = "none";
@@ -314,13 +375,14 @@
     google.script.run
       .withSuccessHandler(function(res) {
         setBusy(false);
-        if (!res.success) { showStatus("Error: " + esc(res.error), "error"); return; }
+        if (!res.success) { hideJuiceLoader(false); showStatus("Error: " + esc(res.error), "error"); return; }
+        hideJuiceLoader(true);
         const wall = Math.round((Date.now() - t0) / 100) / 10;
         const T = res.timings || {};
         console.log("Waktu proses (detik):", JSON.stringify(T), "| total di browser:", wall);
         showStatus("Berhasil menyusun Statement Cost Control untuk <b>" + esc(res.storeName) + "</b> dalam <b>" + wall + " dtk</b>." +
           '<br><span style="font-size:11.5px;">Rincian (dtk): cari file ' + (T.cariFile || 0) + ' | buka file ' + (T.bukaFile || 0) +
-          ' | In,TITO ' + (T.inTito || 0) + ' | Waste ' + (T.waste || 0) + ' | Variance ' + (T.variance || 0) +
+          ' | In,TITO ' + (T.inTito || 0) + ' | Waste ' + (T.waste || 0) + ' | Process ' + (T.process || 0) + ' | Variance ' + (T.variance || 0) +
           ' | Penyusutan ' + (T.penyusutan || 0) + ' | Kitchen ' + (T.kitchen || 0) + ' | Finding ' + (T.finding || 0) + '</span>' +
           (res.findingFile ? '<br><span style="font-size:11.5px;">File Finding: <b>' + esc(res.findingFile) + '</b></span>' : ''), "success");
         res.meta.mode = runMode;
@@ -333,6 +395,7 @@
       })
       .withFailureHandler(function(err) {
         setBusy(false);
+        hideJuiceLoader(false);
         showStatus("Gagal menjalankan script: " + esc(err.message), "error");
       })
       .generateWeeklyStatement(storeName, inp.startDate, inp.endDate, getPeriodLabel(), getMonthFolderId(), getYear(), getMonthIdx());
@@ -372,6 +435,7 @@
       const pct = Math.round((done / total) * 100);
       showStatus("Memproses store... <b>" + done + "/" + total + "</b> selesai (" + BATCH_CONCURRENCY + " store sekaligus)" +
         '<div class="progress"><span style="width:' + pct + '%"></span></div>', "info");
+      updateJuiceLoader(done + " dari " + total + " store selesai", pct);
     }
 
     function finish() {
@@ -379,6 +443,7 @@
       progress();
       if (done >= total) {
         setBusy(false);
+        hideJuiceLoader(true);
         showStatus("Selesai menyusun Statement untuk seluruh <b>" + total + " Store</b>.", "success");
         document.getElementById("statementTitle").textContent = "Kompilasi Statement " + total + " Store (" + periodLabel + ")";
         document.getElementById("statementSection").style.display = "block";
@@ -409,6 +474,7 @@
     }
 
     google.script.run.withFailureHandler(function() {}).warmFindingCache(year, monthIdx);
+    showJuiceLoader("Meracik " + total + " statement...", "0 dari " + total + " store selesai", 0);
     progress();
     launch();
   }
@@ -485,7 +551,7 @@
     L.push(reportTitle(m.mode));
     L.push("==================================================================");
     L.push("Store          : " + m.storeName);
-    L.push("Periode Audit  : " + m.periodLabel + " (Tanggal " + m.startDay + " s.d. " + m.endDay + ")");
+    L.push("Periode Audit  : " + m.periodLabel + (/^Tanggal /.test(m.periodLabel) ? "" : " (Tanggal " + m.startDay + " s.d. " + m.endDay + ")"));
     if (finOn) L.push("Status Finding : " + c.finding + " Temuan (CLEAR - ADJUSTMENT: " + fs.adjustment + " | NOT CLEAR: " + fs.notClear + ")");
     if (scope.length && scope.length < Object.keys(FILTER_LABELS).length) L.push("Cakupan Laporan: " + scope.join(", "));
     L.push("------------------------------------------------------------------");
@@ -554,10 +620,16 @@
     const asp = [];
     if (f.inTito) asp.push({ n: "In, TITO", c: c.inTito, t: c.inTito + " transaksi berindikator ADJUST BY CC / NOT CLEAR", ok: "tidak ditemukan transaksi berindikator ADJUST BY CC / NOT CLEAR" });
     if (f.waste) asp.push({ n: "Waste", c: c.waste, t: c.waste + " entri waste belum valid / belum CLEAR", ok: "seluruh entri waste valid dan CLEAR" });
+    if (f.process) {
+      const pt = (r.details && r.details.processTotals) || { total: 0, adjustment: 0, notClear: 0 };
+      asp.push({ n: "Process - Management", c: c.process,
+        t: c.process + " dari " + pt.total + " inputan proses berindikator ADJUST BY CC / NOT CLEAR (ADJUST BY CC: " + pt.adjustment + " | NOT CLEAR: " + pt.notClear + ")",
+        ok: "seluruh " + pt.total + " inputan proses berstatus CLEAR" });
+    }
     if (f.variance) asp.push({ n: "Variance Usage", c: c.variance,
-      t: c.variance + " item berindikator 🔴" + ((r.details.varianceTotals && r.details.varianceTotals.totalLossRp > 0) ? " dengan estimasi selisih " + formatRpClient(r.details.varianceTotals.totalLossRp) : ""),
+      t: c.variance + " item temuan variance" + ((r.details.varianceTotals && r.details.varianceTotals.totalLossRp > 0) ? " dengan estimasi selisih " + formatRpClient(r.details.varianceTotals.totalLossRp) : ""),
       ok: "pemakaian bahan baku dalam batas toleransi" });
-    if (f.penyusutan) asp.push({ n: "Penyusutan", c: c.penyusutan, t: c.penyusutan + " item penyusutan melebihi toleransi (🔴)", ok: "penyusutan dalam standar rendemen" });
+    if (f.penyusutan) asp.push({ n: "Penyusutan", c: c.penyusutan, t: c.penyusutan + " item temuan penyusutan (surplus / susut > 6%)", ok: "penyusutan dalam standar rendemen" });
     if (f.kitchen) asp.push({ n: "Kitchen Supplies", c: c.kitchen, t: c.kitchen + " anomali pencatatan (usage / ending stock minus)", ok: "tidak ada anomali minus" });
     if (finOn) asp.push({ n: "Finding", c: c.finding, t: c.finding + " temuan finding (CLEAR - ADJUSTMENT: " + fs.adjustment + " | NOT CLEAR: " + fs.notClear + ")", ok: "tidak ada temuan finding pada periode ini" });
 
@@ -591,6 +663,7 @@
 
     document.getElementById("cntInTito").textContent = c.inTito;
     document.getElementById("cntWaste").textContent = c.waste;
+    document.getElementById("cntProcess").textContent = c.process || 0;
     document.getElementById("cntVariance").textContent = c.variance;
     document.getElementById("cntPenyusutan").textContent = c.penyusutan;
     document.getElementById("cntKitchen").textContent = c.kitchen;
@@ -611,6 +684,11 @@
     fill("bodyWaste", d.waste, function(r) {
       return "<tr><td>Tgl " + esc(r.date) + "</td><td>" + esc(r.kategori) + "</td><td><b>" + esc(r.item) + "</b></td><td>" + esc(r.qty) + " " + esc(r.uom) +
         "</td><td>" + esc(r.remark) + '</td><td class="text-danger">' + esc(r.status) + "</td><td>" + esc(r.issue) + "</td></tr>";
+    }, 7);
+
+    fill("bodyProcess", d.process || [], function(r) {
+      return "<tr><td>Tgl " + esc(r.date) + "</td><td>" + esc(r.kategori) + "</td><td><b>" + esc(r.item) + "</b></td><td>" + esc(r.procQty) + " " + esc(r.uom) +
+        "</td><td>" + esc(r.hasilQty) + " " + (r.hasilQty === "-" ? "" : esc(r.uom2)) + '</td><td class="text-danger">' + esc(r.status) + "</td><td>" + esc(r.issue) + "</td></tr>";
     }, 7);
 
     fill("bodyVariance", d.variance, function(r) {
@@ -703,7 +781,23 @@
   }
 
   function getFileBaseName() {
-    return document.getElementById("statementTitle").textContent.replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "");
+    const clean = function(s) {
+      // hanya buang karakter yang tidak boleh ada di nama file; strip " - " dan spasi tetap
+      return String(s || "").replace(/[\\\/:*?"<>|]+/g, "-").replace(/\s+/g, " ").trim();
+    };
+    const ok = results.filter(function(r) { return r && r.success; });
+    let who, period;
+
+    if (results.length === 1 && ok.length === 1) {
+      who = ok[0].storeName;
+      period = ok[0].meta.periodLabel;
+    } else if (ok.length) {
+      who = "Semua Store";
+      period = ok[0].meta.periodLabel;
+    } else {
+      return clean(document.getElementById("statementTitle").textContent) || "Statement Report";
+    }
+    return "Statement Report - " + clean(who) + " - " + clean(period);
   }
 
   function downloadBlob(blob, filename) {
@@ -840,7 +934,7 @@
 
     if (showVar) {
       h += lampiranHeading("LAMPIRAN A. RINCIAN VARIANCE USAGE (ESTIMASI KERUGIAN)", true);
-      h += TBL + '<thead>' + thRow([["KATEGORI", "17%"], ["ITEM", "13%"], ["FREKUENSI " + DOT, "11%"], ["TANGGAL TERJADI", "23%"], ["AKUMULASI VARIANCE", "15%"], ["TOTAL KERUGIAN (RP)", "21%"]]) + '</thead><tbody>';
+      h += TBL + '<thead>' + thRow([["KATEGORI", "17%"], ["ITEM", "13%"], ["FREKUENSI TEMUAN", "11%"], ["TANGGAL TERJADI", "23%"], ["AKUMULASI VARIANCE", "15%"], ["TOTAL KERUGIAN (RP)", "21%"]]) + '</thead><tbody>';
       d.variance.forEach(function(x, i) {
         const z = i % 2 === 1;
         h += '<tr style="page-break-inside:avoid;"><td ' + tdSt(z) + '>' + esc(x.category) + '</td>' +
@@ -861,7 +955,7 @@
     if (showPen) {
       if (!first) h += monoLine("") + monoLine("");
       h += lampiranHeading((showVar ? "LAMPIRAN B" : "LAMPIRAN A") + ". RINCIAN PENYUSUTAN (ESTIMASI NILAI)", first);
-      h += TBL + '<thead>' + thRow([["ITEM", "20%"], ["FREKUENSI " + DOT, "12%"], ["TANGGAL TERJADI", "28%"], ["TOTAL SELISIH SUSUT", "18%"], ["ESTIMASI NILAI (RP)", "22%"]]) + '</thead><tbody>';
+      h += TBL + '<thead>' + thRow([["ITEM", "20%"], ["FREKUENSI TEMUAN", "12%"], ["TANGGAL TERJADI", "28%"], ["TOTAL SELISIH SUSUT", "18%"], ["ESTIMASI NILAI (RP)", "22%"]]) + '</thead><tbody>';
       d.penyusutan.forEach(function(x, i) {
         const z = i % 2 === 1;
         h += '<tr style="page-break-inside:avoid;"><td ' + tdSt(z) + '><b>' + esc(x.item) + '</b></td>' +
@@ -963,6 +1057,7 @@
   function exportPdfFile() {
     if (!document.getElementById("statementBox").value.trim()) return alert("Statement masih kosong.");
     const btn = document.getElementById("btnPdf");
+    const fileName = getFileBaseName();
     btn.disabled = true;
     btn.textContent = "Membuat PDF...";
 
@@ -973,14 +1068,14 @@
         const bin = atob(res.base64);
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        downloadBlob(new Blob([bytes], { type: "application/pdf" }), res.name);
+        downloadBlob(new Blob([bytes], { type: "application/pdf" }), fileName + ".pdf");
       })
       .withFailureHandler(function(err) {
         btn.disabled = false;
         btn.textContent = "Export PDF";
         showStatus("Gagal membuat PDF: " + esc(err.message), "error");
       })
-      .exportPdf(buildExportHtml(true), getFileBaseName());
+      .exportPdf(buildExportHtml(true), fileName);
   }
 
   function formatRpClient(num) {

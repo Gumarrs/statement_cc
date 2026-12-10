@@ -517,6 +517,7 @@ function generateWeeklyStatement(storeName, startDate, endDate, periodLabel, mon
 
     const inTitoData = analyzeInTito(storeSs, startDay, endDay); lap("inTito");
     const wasteData = analyzeWasteManagement(storeSs, startDay, endDay); lap("waste");
+    const processData = analyzeProcessManagement(storeSs, startDay, endDay); lap("process");
     const varianceData = analyzeVarianceUsage(storeSs, startDay, endDay, inTitoData.priceMap); lap("variance");
     const penyusutanData = analyzePenyusutan(storeSs, startDay, endDay, inTitoData.priceMap); lap("penyusutan");
     const kitchenData = analyzeKitchenSupplies(storeSs, startDay, endDay); lap("kitchen");
@@ -525,6 +526,7 @@ function generateWeeklyStatement(storeName, startDate, endDate, periodLabel, mon
     const built = buildSections_({
       inTito: inTitoData,
       waste: wasteData,
+      process: processData,
       variance: varianceData,
       penyusutan: penyusutanData,
       kitchen: kitchenData,
@@ -549,6 +551,8 @@ function generateWeeklyStatement(storeName, startDate, endDate, periodLabel, mon
       details: {
         inTito: inTitoData.issues,
         waste: wasteData.issues,
+        process: processData.issues,
+        processTotals: { total: processData.totalEntries, adjustment: processData.adjustCount, notClear: processData.notClearCount },
         variance: varianceData.summaryItems,
         varianceTotals: {
           totalLossRp: varianceData.grandTotalLossRp,
@@ -568,6 +572,7 @@ function generateWeeklyStatement(storeName, startDate, endDate, periodLabel, mon
       counts: {
         inTito: inTitoData.issues.length,
         waste: wasteData.issues.length,
+        process: processData.issues.length,
         variance: varianceData.summaryItems.length,
         penyusutan: penyusutanData.summaryItems.length,
         kitchen: kitchenData.issues.length,
@@ -706,6 +711,57 @@ function analyzeWasteManagement(ss, startDay, endDay) {
 
 /**
  * ============================================================================
+ * 2b. PROCESS - MANAGEMENT
+ * Kolom: A DATE | B KATEGORI | C ITEM | D UOM | E PROCESS QTY | F UOM | G HASIL QTY | H COLOR INDICATOR
+ * Dihitung total inputan proses; yang dimuat sebagai temuan hanya ADJUST BY CC & NOT CLEAR.
+ * ============================================================================
+ */
+function analyzeProcessManagement(ss, startDay, endDay) {
+  const sheet = getSheetCaseInsensitive(ss, "Process - Management");
+  const result = { totalEntries: 0, adjustCount: 0, notClearCount: 0, issues: [] };
+  if (!sheet) return result;
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return result;
+  const data = sheet.getRange(1, 1, lastRow, 8).getValues();
+
+  for (let i = 1; i < data.length; i++) {
+    const day = extractDayNumber(data[i][0]);
+    if (day === null || day < startDay || day > endDay) continue;
+
+    const kategori = String(data[i][1] || "").trim();
+    const item = String(data[i][2] || "").trim();
+    const uom = String(data[i][3] || "").trim();
+    const procQty = toNumberOrNull(data[i][4]);
+    const uom2 = String(data[i][5] || "").trim();
+    const hasilQty = toNumberOrNull(data[i][6]);
+    const statusCompact = normalizeText(data[i][7]).replace(/\s+/g, "");
+
+    if (!item) continue;   // baris pemisah / kosong
+    result.totalEntries++;
+
+    if (statusCompact === "ADJUSTBYCC" || statusCompact === "NOTCLEAR") {
+      const isAdj = (statusCompact === "ADJUSTBYCC");
+      if (isAdj) result.adjustCount++; else result.notClearCount++;
+      const displayStatus = isAdj ? "ADJUST BY CC" : "NOT CLEAR";
+      result.issues.push({
+        date: day,
+        kategori: kategori,
+        item: item,
+        uom: uom,
+        procQty: procQty !== null ? procQty : "-",
+        uom2: uom2,
+        hasilQty: hasilQty !== null ? hasilQty : "-",
+        status: displayStatus,
+        issue: "Indicator: " + displayStatus
+      });
+    }
+  }
+  return result;
+}
+
+/**
+ * ============================================================================
  * 3. VARIANCE - USAGE (dengan estimasi kerugian Rupiah)
  * ============================================================================
  */
@@ -741,9 +797,11 @@ function analyzeVarianceUsage(ss, startDay, endDay, priceMap) {
       const selisih = toNumberOrNull(data[r][selisihCol]);
       const lamp = String(data[r][lampCol] || "").trim();
 
-      if (sys === 0 || selisih === null) continue;
+      const isRed = lamp.indexOf("🔴") > -1;
+      if (lamp.indexOf("⚪") > -1) continue;          // lampu putih diabaikan
+      if (sys === 0 || selisih === null) continue;   // Sys = 0 diabaikan
 
-      if (lamp.indexOf("🔴") > -1) {
+      if (isVarianceFinding_(currentCategory, itemName, selisih, isRed)) {
         const key = currentCategory + "||" + itemName;
         if (!itemMap[key]) {
           itemMap[key] = {
@@ -794,6 +852,51 @@ function analyzeVarianceUsage(ss, startDay, endDay, priceMap) {
 }
 
 /**
+ * Aturan temuan Variance Usage per kategori / item.
+ *  - Buah Potong & Buah Frozen : |selisih| > 2  ATAU (|selisih| >= 1 DAN merah)
+ *  - Buah Peras                : |selisih| > 0.5 ATAU (|selisih| >= 0.5 DAN merah)
+ *  - Cemilan                   : Singkong |selisih| >= 87.5 | Kentang Goreng |selisih| >= 200 | lainnya selisih != 0 DAN merah
+ *  - NPD                       : Kurma |selisih| >= 50 ATAU merah | Air Kelapa |selisih| >= 200 ATAU merah |
+ *                                Daging Kelapa |selisih| >= 0.1 ATAU merah | Bakmie/Bakso/Tahu Walik selisih != 0 DAN merah
+ *  - Kategori lain             : selisih != 0 DAN merah (perilaku lama)
+ */
+function isVarianceFinding_(category, item, selisih, isRed) {
+  const abs = Math.round(Math.abs(selisih) * 10000) / 10000;
+  const cat = normalizeText(category);
+  const it = normalizeText(item);
+
+  if (cat.indexOf("BUAH POTONG") > -1 || cat.indexOf("BUAH FROZEN") > -1) {
+    return abs > 2 || (abs >= 1 && isRed);
+  }
+  if (cat.indexOf("BUAH PERAS") > -1) {
+    return abs > 0.5 || (abs >= 0.5 && isRed);
+  }
+  if (cat.indexOf("CEMILAN") > -1) {
+    if (it.indexOf("SINGKONG") > -1) return abs >= 87.5;
+    if (it.indexOf("KENTANG GORENG") > -1) return abs >= 200;
+    return selisih !== 0 && isRed;
+  }
+  if (cat.indexOf("PRODUCT DEVELOPMENT") > -1 || cat === "NPD") {
+    if (it.indexOf("KURMA") > -1) return abs >= 50 || isRed;
+    if (it.indexOf("AIR KELAPA") > -1) return abs >= 200 || isRed;
+    if (it.indexOf("DAGING KELAPA") > -1) return abs >= 0.1 || isRed;
+    return selisih !== 0 && isRed;   // Bakmie / Bakso / Tahu Walik & lainnya
+  }
+  return selisih !== 0 && isRed;
+}
+
+// Membaca persentase dari teks tampilan sel ("5,2%", "-6.5 %", "100%") -> angka (5.2, -6.5, 100)
+function parsePercentDisplay_(v) {
+  if (typeof v === "number") return isFinite(v) ? v : null;
+  let s = String(v === null || v === undefined ? "" : v).replace(/%/g, "").replace(/\s+/g, "").replace(/\u2212/g, "-");
+  if (!s) return null;
+  if (s.indexOf(",") > -1 && s.indexOf(".") > -1) s = s.replace(/\./g, "").replace(",", ".");
+  else s = s.replace(",", ".");
+  const n = Number(s);
+  return isFinite(n) ? n : null;
+}
+
+/**
  * ============================================================================
  * 4. PENYUSUTAN
  * ============================================================================
@@ -804,6 +907,8 @@ function analyzePenyusutan(ss, startDay, endDay, priceMap) {
   if (!sheet) return result;
 
   const data = getWideValues_(sheet, 3, 6 + (startDay - 1) * 5, 8 + (endDay - 1) * 5);
+  // Persentase & lampu dibaca dari tampilan sel (apa yang terlihat di spreadsheet)
+  const disp = getWideValues_(sheet, 3, 6 + (startDay - 1) * 5, 8 + (endDay - 1) * 5, true);
   const itemMap = {};
 
   for (let r = 2; r < data.length; r++) {
@@ -819,14 +924,20 @@ function analyzePenyusutan(ss, startDay, endDay, priceMap) {
       if (lampCol >= data[r].length) break;
 
       const varQty = toNumberOrNull(data[r][varQtyCol]);
-      const varPct = toNumberOrNull(data[r][varPctCol]);
-      const lamp = String(data[r][lampCol] || "").trim();
+      const varPct = parsePercentDisplay_(disp[r][varPctCol]);
+      const lamp = String(disp[r][lampCol] || data[r][lampCol] || "").trim();
       const isRed = lamp.indexOf("🔴") > -1;
 
-      // Abaikan indikasi barang baru datang (🔴 tapi Qty & % = 0)
-      if (isRed && varQty === 0 && varPct === 0) continue;
+      if (lamp.indexOf("⚪") > -1) continue;                      // lampu putih diabaikan
+      if (varQty === null || varPct === null) continue;
+      if (isRed && varQty === 0 && varPct === 0) continue;       // barang baru datang
+      if (varPct === 0) continue;                                // persentase 0%
+      if (Math.abs(varPct) === 100) continue;                    // persentase 100%
 
-      if (isRed && varQty !== null) {
+      // Temuan: Qty > 0 (surplus, meski tidak merah) ATAU (merah DAN |%| > 6%)
+      const isFinding = varQty > 0 || (isRed && Math.abs(varPct) > 6);
+
+      if (isFinding) {
         if (!itemMap[itemName]) {
           const priceInfo = lookupItemPrice(itemName, "BUAH POTONG", priceMap || {});
           itemMap[itemName] = {
@@ -1182,14 +1293,34 @@ function buildSections_(ctx) {
     sections.waste = { title: "Pengendalian Waste (Waste Management)", lines: L };
   })();
 
+  // --- Process - Management
+  (function() {
+    const L = [];
+    const p = ctx.process;
+    if (p.totalEntries === 0) {
+      L.push("   - Tidak terdapat inputan proses pada periode ini.");
+    } else if (p.issues.length === 0) {
+      L.push("   - Tercatat " + p.totalEntries + " inputan proses dan seluruhnya berstatus CLEAR (tidak ditemukan indikator ADJUST BY CC maupun NOT CLEAR).");
+    } else {
+      L.push("   - Dari " + p.totalEntries + " inputan proses, ditemukan " + p.issues.length + " inputan dengan indikator ADJUST BY CC / NOT CLEAR (ADJUST BY CC: " +
+        p.adjustCount + " | NOT CLEAR: " + p.notClearCount + "):");
+      p.issues.slice(0, 6).forEach(function(x) {
+        const hasil = (x.hasilQty !== "-" && x.hasilQty !== "") ? (" -> hasil " + x.hasilQty + (x.uom2 ? " " + x.uom2 : "")) : "";
+        L.push("     \u2022 Tgl " + x.date + " | " + x.kategori + " - " + x.item + " (proses " + x.procQty + " " + x.uom + hasil + ") -> " + x.issue);
+      });
+      if (p.issues.length > 6) L.push("     \u2022 ...dan " + (p.issues.length - 6) + " inputan lainnya.");
+    }
+    sections.process = { title: "Pengendalian Proses Produksi (Process - Management)", lines: L };
+  })();
+
   // --- Variance
   (function() {
     const L = [];
     const v = ctx.variance;
     if (v.summaryItems.length === 0) {
-      L.push("   - Pemakaian bahan baku aktual terhadap standar berada dalam batas toleransi (tidak ada indikator 🔴).");
+      L.push("   - Pemakaian bahan baku aktual terhadap standar berada dalam batas toleransi (tidak ada temuan variance).");
     } else {
-      L.push("   - Terdapat " + v.summaryItems.length + " item bahan baku dengan deviasi di luar toleransi (Indicator Lamp 🔴) dengan estimasi total kerugian/selisih sistem sebesar " +
+      L.push("   - Terdapat " + v.summaryItems.length + " item bahan baku dengan deviasi di luar toleransi dengan estimasi total kerugian/selisih sistem sebesar " +
         formatRupiah(v.grandTotalLossRp) + " (Lebih Pakai: " + formatRupiah(v.grandOveruseRp) + " | Selisih Sistem: " + formatRupiah(v.grandUnderuseRp) + "):");
       // Dikelompokkan per jenis: {n}.1 Buah Potong, {n}.2 Buah Frozen, {n}.3 Cemilan, {n}.4 Product Development
       const groups = groupByCategory_(v.summaryItems);
@@ -1197,7 +1328,7 @@ function buildSections_(ctx) {
         L.push("   {n}." + (gi + 1) + " " + g.label + " (" + g.items.length + " item)");
         g.items.forEach(function(x) {
           const rpTxt = x.priceFound ? (" | Kerugian: " + formatRupiah(x.totalLossRp)) : "";
-          L.push("     \u2022 " + x.item + ": Muncul \uD83D\uDD34 " + x.redDays.length + "x (Tgl: " + x.redDays.join(", ") + "), akumulasi selisih " + x.totalVariance.toFixed(2) + " " + x.uom + rpTxt + ".");
+          L.push("     \u2022 " + x.item + ": Temuan " + x.redDays.length + "x (Tgl: " + x.redDays.join(", ") + "), akumulasi selisih " + x.totalVariance.toFixed(2) + " " + x.uom + rpTxt + ".");
         });
       });
     }
@@ -1211,11 +1342,11 @@ function buildSections_(ctx) {
     if (p.summaryItems.length === 0) {
       L.push("   - Tingkat penyusutan proses potong berada dalam standar rendemen yang ditetapkan.");
     } else {
-      L.push("   - Terdapat " + p.summaryItems.length + " item buah potong dengan penyusutan melebihi batas toleransi (🔴)" +
+      L.push("   - Terdapat " + p.summaryItems.length + " item buah potong dengan temuan penyusutan (surplus / susut > 6%)" +
         (p.grandTotalLossRp > 0 ? " dengan estimasi nilai penyusutan sebesar " + formatRupiah(p.grandTotalLossRp) : "") + ":");
       p.summaryItems.slice(0, 5).forEach(function(x) {
         const rpTxt = (x.priceFound && x.totalLossRp > 0) ? (" | Nilai: " + formatRupiah(x.totalLossRp)) : "";
-        L.push("     • " + x.item + ": Muncul 🔴 sebanyak " + x.redDays.length + "x (Tgl: " + x.redDays.join(", ") + "), total selisih susut " + x.totalShrinkageQty.toFixed(2) + " " + x.uom + rpTxt + ".");
+        L.push("     • " + x.item + ": Temuan sebanyak " + x.redDays.length + "x (Tgl: " + x.redDays.join(", ") + "), total selisih susut " + x.totalShrinkageQty.toFixed(2) + " " + x.uom + rpTxt + ".");
       });
       if (p.summaryItems.length > 5) L.push("     • ...dan " + (p.summaryItems.length - 5) + " item lainnya. (Terlampir)");
     }
@@ -1276,9 +1407,14 @@ function buildSections_(ctx) {
         text: "- Aspek Administrasi & Mutasi: Adanya transaksi penerimaan barang (In, TITO) dengan indikator ADJUST BY CC atau NOT CLEAR, serta ketidakakuratan Stock Opname harian, menyebabkan distorsi saldo sistem (sistem minus/surplus semu) dan berisiko menimbulkan kerugian selisih barang terhadap Surat Jalan."
       },
       {
+        keys: ["process"],
+        hasIssue: ctx.process.issues.length > 0,
+        text: "- Aspek Proses Produksi: Inputan proses (Process - Management) dengan indikator ADJUST BY CC atau NOT CLEAR menunjukkan pencatatan qty proses / hasil yang belum sesuai, sehingga yield produksi tidak dapat divalidasi dan berpotensi menutupi selisih bahan baku."
+      },
+      {
         keys: ["variance", "penyusutan"],
         hasIssue: ctx.variance.summaryItems.length > 0 || ctx.penyusutan.summaryItems.length > 0,
-        text: "- Aspek Operasional & Produksi: Tingginya frekuensi Variance Usage dan Penyusutan (🔴) mengindikasikan ketidakdisiplinan takaran resep (over-portioning), proses trimming/potong buah yang tidak sesuai standar rendemen, atau potensi kehilangan stok yang tidak tercatat."
+        text: "- Aspek Operasional & Produksi: Tingginya frekuensi temuan Variance Usage dan Penyusutan mengindikasikan ketidakdisiplinan takaran resep (over-portioning), proses trimming/potong buah yang tidak sesuai standar rendemen, atau potensi kehilangan stok yang tidak tercatat."
       },
       {
         keys: ["waste"],
@@ -1294,7 +1430,8 @@ function buildSections_(ctx) {
     { keys: ["finding"], text: "Store Manager wajib menyelesaikan seluruh tunggakan finding (NOT CLEAR) beserta lampiran evidence yang valid sebelum melewati batas Due Date, serta mencegah pengulangan temuan yang telah diselesaikan melalui ADJUSTMENT." },
     { keys: ["inTito"], text: "Melakukan verifikasi ulang kesesuaian fisik vs Surat Jalan pada setiap transaksi In, TITO yang berstatus ADJUST BY CC maupun NOT CLEAR agar segera terselesaikan." },
     { keys: ["waste"], text: "Memastikan setiap pencatatan waste dilengkapi foto evidence yang valid dan status CLEAR sebelum akhir hari operasional." },
-    { keys: ["variance", "penyusutan"], text: "Memperketat pengawasan takaran saji (recipe compliance) dan proses pemotongan buah pada item dengan indikator 🔴 berulang." },
+    { keys: ["process"], text: "Memastikan setiap inputan proses (Process Qty dan Hasil Qty) dicatat akurat sesuai fisik dan diselesaikan hingga berstatus CLEAR, terutama inputan ADJUST BY CC maupun NOT CLEAR." },
+    { keys: ["variance", "penyusutan"], text: "Memperketat pengawasan takaran saji (recipe compliance) dan proses pemotongan buah pada item dengan temuan berulang." },
     { keys: ["kitchen"], text: "Memperbaiki input Stock Opname dan penerimaan Kitchen Supplies agar tidak terjadi usage atau ending stock minus." }
   ];
 
@@ -1345,14 +1482,19 @@ function exportWordFile(html, fileName) {
  * Pengganti sheet.getDataRange().getValues() untuk sheet harian yang lebar.
  * Hanya membaca kolom 1..fixedCols dan kolom firstCol0..lastCol0 (indeks 0-based).
  */
-function getWideValues_(sheet, fixedCols, firstCol0, lastCol0) {
+function getWideValues_(sheet, fixedCols, firstCol0, lastCol0, useDisplay) {
   const lastRow = sheet.getLastRow(), lastCol = sheet.getLastColumn();
-  if (lastRow < 1 || lastCol < 1) return sheet.getDataRange().getValues();
+  if (lastRow < 1 || lastCol < 1) return useDisplay ? sheet.getDataRange().getDisplayValues() : sheet.getDataRange().getValues();
   const fixed = Math.min(fixedCols, lastCol);
   const from1 = Math.max(firstCol0 + 1, fixed + 1);
   const to1 = Math.min(lastCol, lastCol0 + 1);
-  const A = sheet.getRange(1, 1, lastRow, fixed).getValues();
-  const B = (from1 <= to1) ? sheet.getRange(1, from1, lastRow, to1 - from1 + 1).getValues() : null;
+  const A0 = sheet.getRange(1, 1, lastRow, fixed);
+  const A = useDisplay ? A0.getDisplayValues() : A0.getValues();
+  let B = null;
+  if (from1 <= to1) {
+    const B0 = sheet.getRange(1, from1, lastRow, to1 - from1 + 1);
+    B = useDisplay ? B0.getDisplayValues() : B0.getValues();
+  }
   const out = new Array(lastRow);
   for (let r = 0; r < lastRow; r++) {
     const row = new Array(lastCol);
