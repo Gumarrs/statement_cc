@@ -911,16 +911,107 @@
   }
   const TOTAL_BG = 'background:' + C_TINT + ';color:' + C_NAVY + ';';
 
-  function pdfLossCell(r, zebra) {
-    if (!r.priceFound) return '<td ' + tdSt(zebra, 'color:#c2410c;') + '>Harga COGS tidak ditemukan</td>';
-    if (r.uomWarning) return '<td ' + tdSt(zebra, 'color:#c2410c;') + '>Cek ' + esc(r.uomWarning) + ' (@ ' + esc(r.priceLabel) + ')</td>';
-    return '<td ' + tdSt(zebra) + '><b style="color:' + C_RED + ';">' + formatRpClient(r.totalLossRp) + '</b><br/>' +
-      '<span style="font-size:7.5pt;color:#64748b;">@ ' + esc(r.priceLabel) + '</span></td>';
+  // ---- Tabel dinamis: lebar kolom mengikuti isi, halaman dipecah sendiri ----
+  const TBL_W = 450;     // lebar tabel (pt), aman untuk margin PDF maupun Word
+  const PAGE_H = 630;    // tinggi isi 1 halaman (pt); turunkan bila baris masih terpotong di bawah
+
+  // perkiraan lebar teks Arial (pt) berdasarkan jenis karakter
+  function textW(t, size, bold) {
+    let u = 0;
+    for (let i = 0; i < t.length; i++) {
+      const c = t.charAt(i);
+      u += /[ .,:;\/|()\u00a0il1!']/.test(c) && c !== "1" ? 0.29 : (/[A-Z@MW%]/.test(c) ? 0.69 : 0.556);
+    }
+    return u * size * (bold ? 1.06 : 1);
+  }
+  // jumlah baris setelah teks dibungkus di kolom selebar w
+  function wrapCount(part, w) {
+    const room = w - 11;
+    let n = 1, used = 0;
+    String(part.t).split(" ").forEach(function(word) {
+      const ww = textW(word, part.size, part.bold), sp = textW(" ", part.size, part.bold);
+      if (used && used + sp + ww > room) { n++; used = ww; }
+      else used += (used ? sp : 0) + ww;
+    });
+    return n;
+  }
+  function rowHeight(cells, widths) {
+    return Math.max.apply(null, cells.map(function(c, i) {
+      return c.parts.reduce(function(h, p) { return h + wrapCount(p, widths[i]) * p.size * 1.2; }, 0);
+    })) + 10;
+  }
+  // Lebar minimum = kata terpanjang; sisa ruang dibagi sesuai panjang isi
+  function fitWidths(heads, rows) {
+    const min = [], pref = [];
+    heads.forEach(function(head, i) {
+      let lo = 0, hi = 0;
+      head.split(" ").forEach(function(w) { lo = Math.max(lo, textW(w, 8, true) + 11); });
+      rows.forEach(function(r) {
+        r[i].parts.forEach(function(p) {
+          String(p.t).split(" ").forEach(function(w) { lo = Math.max(lo, textW(w, p.size, p.bold) + 11); });
+          hi = Math.max(hi, textW(String(p.t), p.size, p.bold) + 11);
+        });
+      });
+      // kolom tanggal diberi lebar layak agar barisnya tidak memanjang ke bawah
+      if (head.indexOf("TANGGAL") === 0) lo = Math.max(lo, Math.min(hi, 96));
+      min.push(lo);
+      pref.push(Math.max(lo, Math.min(hi, 150), Math.min(textW(head, 8, true) + 11, 80)));
+    });
+    const sum = function(a) { return a.reduce(function(x, y) { return x + y; }, 0); };
+    const sMin = sum(min), sPref = sum(pref);
+    if (sPref <= TBL_W) return pref.map(function(v) { return v * TBL_W / sPref; });
+    if (sMin >= TBL_W) return min.map(function(v) { return v * TBL_W / sMin; });
+    return min.map(function(v, i) { return v + (TBL_W - sMin) * (pref[i] - v) / (sPref - sMin); });
   }
 
-  function thRow(cols) {
-    return '<tr>' + cols.map(function(c) { return '<th ' + TH.replace('padding:', 'width:' + c[1] + ';padding:') + '>' + c[0] + '</th>'; }).join("") + '</tr>';
+  function sized(tag, w) { return tag.replace(/^style="/, 'width="' + Math.round(w * 4 / 3) + '" style="width:' + w.toFixed(1) + 'pt;'); }
+  function cell(parts, html, align, extra) { return { parts: parts, html: html, align: align || "left", extra: extra || "" }; }
+  function part(t, bold, size) { return { t: String(t), bold: !!bold, size: size || 8.5 }; }
+  function textCell(t, bold) { return cell([part(t, bold)], bold ? "<b>" + esc(t) + "</b>" : esc(t)); }
+  function freqCell(x) { const t = x.redDays.length + "x"; return cell([part(t, true)], '<b style="color:' + C_RED + ';">' + t + '</b>', "center"); }
+  function qtyCell(n, uom) { const t = n.toFixed(2) + " " + uom; return cell([part(t)], esc(t), "right"); }
+  function rpHtml(n) { return formatRpClient(n).replace(" ", "&nbsp;"); }
+
+  function pdfLossCell(r) {
+    const warn = !r.priceFound ? "Harga COGS tidak ditemukan" : (r.uomWarning ? "Cek " + r.uomWarning + " (@ " + r.priceLabel + ")" : "");
+    if (warn) return cell([part(warn)], esc(warn), "right", "color:#c2410c;");
+    const rp = formatRpClient(r.totalLossRp), at = "@ " + r.priceLabel;
+    // tanpa spasi pada angka Rupiah supaya tidak terbelah dua baris
+    return cell([part(rp.replace(" ", " "), true), part(at.replace(/ /g, " "), false, 7.5)],
+      '<b style="color:' + C_RED + ';">' + rpHtml(r.totalLossRp) + '</b><br/><span style="font-size:7.5pt;color:#64748b;">' + esc(at).replace(/ /g, "&nbsp;") + '</span>', "right");
   }
+
+  // y = tinggi yang sudah terpakai di halaman berjalan
+  function pagedTable(heads, rows, total, y) {
+    const widths = fitWidths(heads, rows);
+    const open = '<table width="' + Math.round(TBL_W * 4 / 3) + '" style="width:' + TBL_W + 'pt;border-collapse:collapse;border:1px dashed ' + C_NAVY + ';table-layout:fixed;">' +
+      '<thead><tr>' + heads.map(function(t, i) { return '<th ' + sized(TH, widths[i]) + '>' + t + '</th>'; }).join("") + '</tr></thead><tbody>';
+    const headH = rowHeight(heads.map(function(t) { return { parts: [part(t, true, 8)] }; }), widths);
+    const totalH = total ? 36 : 0;
+    let h = open;
+    y += headH;
+    rows.forEach(function(r, n) {
+      const rh = rowHeight(r, widths);
+      const need = rh + (n === rows.length - 1 ? totalH : 0);   // baris terakhir ikut bersama total
+      if (y + need > PAGE_H && n > 0) {
+        h += '</tbody></table>' + PAGE_BREAK + open;
+        y = headH;
+      }
+      h += '<tr style="page-break-inside:avoid;">' + r.map(function(c, i) {
+        return '<td ' + sized(tdSt(n % 2 === 1, 'text-align:' + c.align + ';' + c.extra), widths[i]) + '>' + c.html + '</td>';
+      }).join("") + '</tr>';
+      y += rh;
+    });
+    if (total) {
+      const lw = TBL_W - widths[widths.length - 1];
+      h += '<tr style="page-break-inside:avoid;"><td colspan="' + (heads.length - 1) + '" ' + sized(tdSt(false, TOTAL_BG), lw) + '>' + total.label + '</td>' +
+        '<td ' + sized(tdSt(false, TOTAL_BG + 'text-align:right;'), widths[widths.length - 1]) + '><b style="color:' + C_RED + ';">' + rpHtml(total.value) + '</b></td></tr>';
+      y += totalH;
+    }
+    return { html: h + '</tbody></table>', y: y };
+  }
+
+  const PAGE_BREAK = '<p style="margin:0;padding:0;font-size:1pt;line-height:1pt;page-break-before:always;">&nbsp;</p>';
 
   function buildEvidenceHtml(r) {
     if (!r || !r.success || !r.details) return "";
@@ -928,46 +1019,32 @@
     const d = r.details;
     const showVar = f.variance && d.variance && d.variance.length;
     const showPen = f.penyusutan && d.penyusutan && d.penyusutan.length;
-    const DOT = '<span style="color:#fca5a5;">&#9679;</span>';
-    const TBL = '<table style="width:100%;border-collapse:collapse;border:1px dashed ' + C_NAVY + ';table-layout:fixed;">';
-    let h = "", first = true;
+    let h = "", y = 0;
 
     if (showVar) {
-      h += lampiranHeading("LAMPIRAN A. RINCIAN VARIANCE USAGE (ESTIMASI KERUGIAN)", true);
-      h += TBL + '<thead>' + thRow([["KATEGORI", "17%"], ["ITEM", "13%"], ["FREKUENSI TEMUAN", "11%"], ["TANGGAL TERJADI", "23%"], ["AKUMULASI VARIANCE", "15%"], ["TOTAL KERUGIAN (RP)", "21%"]]) + '</thead><tbody>';
-      d.variance.forEach(function(x, i) {
-        const z = i % 2 === 1;
-        h += '<tr style="page-break-inside:avoid;"><td ' + tdSt(z) + '>' + esc(x.category) + '</td>' +
-          '<td ' + tdSt(z) + '><b>' + esc(x.item) + '</b></td>' +
-          '<td ' + tdSt(z) + '><b style="color:' + C_RED + ';">' + x.redDays.length + 'x</b></td>' +
-          '<td ' + tdSt(z) + '>Tgl ' + x.redDays.join(", ") + '</td>' +
-          '<td ' + tdSt(z) + '>' + x.totalVariance.toFixed(2) + ' ' + esc(x.uom) + '</td>' + pdfLossCell(x, z) + '</tr>';
+      const rows = d.variance.map(function(x) {
+        return [textCell(x.category), textCell(x.item, true), freqCell(x), textCell("Tgl " + x.redDays.join(", ")), qtyCell(x.totalVariance, x.uom), pdfLossCell(x)];
       });
-      if (d.varianceTotals) {
-        h += '<tr><td colspan="5" ' + tdSt(false, TOTAL_BG) + '><b>TOTAL ESTIMASI KERUGIAN VARIANCE USAGE</b> (Lebih Pakai: ' + formatRpClient(d.varianceTotals.overuseRp) +
-          ' | Selisih Sistem: ' + formatRpClient(d.varianceTotals.underuseRp) + ')</td>' +
-          '<td ' + tdSt(false, TOTAL_BG) + '><b style="color:' + C_RED + ';">' + formatRpClient(d.varianceTotals.totalLossRp) + '</b></td></tr>';
-      }
-      h += '</tbody></table>';
-      first = false;
+      const t = d.varianceTotals;
+      const out = pagedTable(["KATEGORI", "ITEM", "FREKUENSI TEMUAN", "TANGGAL TERJADI", "AKUMULASI VARIANCE", "TOTAL KERUGIAN (RP)"], rows,
+        t ? { label: '<b>TOTAL ESTIMASI KERUGIAN VARIANCE USAGE</b><br/>(Lebih Pakai: ' + rpHtml(t.overuseRp) + ' | Selisih Sistem: ' + rpHtml(t.underuseRp) + ')', value: t.totalLossRp } : null, 56);
+      h += lampiranHeading("LAMPIRAN A. RINCIAN VARIANCE USAGE (ESTIMASI KERUGIAN)", true) + out.html;
+      y = out.y;
     }
 
     if (showPen) {
-      if (!first) h += monoLine("") + monoLine("");
-      h += lampiranHeading((showVar ? "LAMPIRAN B" : "LAMPIRAN A") + ". RINCIAN PENYUSUTAN (ESTIMASI NILAI)", first);
-      h += TBL + '<thead>' + thRow([["ITEM", "20%"], ["FREKUENSI TEMUAN", "12%"], ["TANGGAL TERJADI", "28%"], ["TOTAL SELISIH SUSUT", "18%"], ["ESTIMASI NILAI (RP)", "22%"]]) + '</thead><tbody>';
-      d.penyusutan.forEach(function(x, i) {
-        const z = i % 2 === 1;
-        h += '<tr style="page-break-inside:avoid;"><td ' + tdSt(z) + '><b>' + esc(x.item) + '</b></td>' +
-          '<td ' + tdSt(z) + '><b style="color:' + C_RED + ';">' + x.redDays.length + 'x</b></td>' +
-          '<td ' + tdSt(z) + '>Tgl ' + x.redDays.join(", ") + '</td>' +
-          '<td ' + tdSt(z) + '>' + x.totalShrinkageQty.toFixed(2) + ' ' + esc(x.uom) + '</td>' + pdfLossCell(x, z) + '</tr>';
+      const rows = d.penyusutan.map(function(x) {
+        return [textCell(x.item, true), freqCell(x), textCell("Tgl " + x.redDays.join(", ")), qtyCell(x.totalShrinkageQty, x.uom), pdfLossCell(x)];
       });
-      if (d.penyusutanTotals && d.penyusutanTotals.totalLossRp > 0) {
-        h += '<tr><td colspan="4" ' + tdSt(false, TOTAL_BG) + '><b>TOTAL ESTIMASI NILAI PENYUSUTAN</b></td>' +
-          '<td ' + tdSt(false, TOTAL_BG) + '><b style="color:' + C_RED + ';">' + formatRpClient(d.penyusutanTotals.totalLossRp) + '</b></td></tr>';
-      }
-      h += '</tbody></table>';
+      const t = d.penyusutanTotals;
+      const title = (showVar ? "LAMPIRAN B" : "LAMPIRAN A") + ". RINCIAN PENYUSUTAN (ESTIMASI NILAI)";
+      // pindah halaman bila sisa ruang tidak cukup untuk judul + beberapa baris
+      const fresh = !showVar || y + 200 > PAGE_H;
+      if (!fresh) h += monoLine("") + monoLine("");
+      h += lampiranHeading(title, fresh);
+      h += pagedTable(["ITEM", "FREKUENSI TEMUAN", "TANGGAL TERJADI", "TOTAL SELISIH SUSUT", "ESTIMASI NILAI (RP)"], rows,
+        t && t.totalLossRp > 0 ? { label: '<b>TOTAL ESTIMASI NILAI PENYUSUTAN</b>', value: t.totalLossRp } : null,
+        fresh ? 56 : y + 82).html;
     }
     return h;
   }
