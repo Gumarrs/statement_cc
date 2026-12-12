@@ -1083,4 +1083,23 @@
     return "Rp " + n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
   }
 
+  // ==========================================================================
+  // TAMPILAN: baris perintah di header mengikuti pilihan store & periode
+  // ==========================================================================
+  (function() {
+    const out = document.getElementById("cmdText");
+    function update() {
+      const store = document.getElementById("storeSelect").value;
+      const periode = getMonthFolderId() ? getPeriodLabel() : "-";
+      const text = 'analyze --store "' + (store || "-") + '" --periode "' + periode + '"';
+      if (out.textContent !== text) out.textContent = text;
+    }
+    document.addEventListener("change", update);
+    document.addEventListener("click", update);
+    // daftar bulan & store diisi belakangan oleh server
+    const obs = new MutationObserver(update);
+    ["monthSelect", "storeSelect"].forEach(function(id) { obs.observe(document.getElementById(id), { childList: true }); });
+    update();
+  })();
+
 </script>

@@ -810,6 +810,8 @@ function analyzeVarianceUsage(ss, startDay, endDay, priceMap) {
             uom: uom,
             redDays: [],
             totalVariance: 0,
+            dirVariance: 0,
+            _price: priceInfo,
             totalLossRp: 0,
             overuseRp: 0,
             underuseRp: 0,
@@ -819,30 +821,33 @@ function analyzeVarianceUsage(ss, startDay, endDay, priceMap) {
           };
         }
 
-        const absSel = Math.abs(selisih);
-        let dayLossRp = 0;
-        if (priceInfo) {
-          const conv = convertQtyToPriceUom(absSel, uom, priceInfo.uom, itemName);
-          if (conv.ok) dayLossRp = Math.round(conv.qty * priceInfo.price);
-          else itemMap[key].uomWarning = "UOM (" + uom + " vs " + priceInfo.rawUom + ")";
-        }
-
+        // Arah selisih (lebih pakai = +, selisih sistem = -). Rupiah dihitung setelah diakumulasi.
         const isOveruse = (act !== null && sys !== null) ? (act > sys) : (selisih > 0);
-        if (isOveruse) {
-          itemMap[key].overuseRp += dayLossRp;
-          result.grandOveruseRp += dayLossRp;
-        } else {
-          itemMap[key].underuseRp += dayLossRp;
-          result.grandUnderuseRp += dayLossRp;
-        }
+        itemMap[key].dirVariance += isOveruse ? Math.abs(selisih) : -Math.abs(selisih);
 
         itemMap[key].redDays.push(d);
         itemMap[key].totalVariance += selisih;
-        itemMap[key].totalLossRp += dayLossRp;
-        result.grandTotalLossRp += dayLossRp;
       }
     }
   }
+
+  // Estimasi kerugian per item = |akumulasi variance| x harga
+  Object.keys(itemMap).forEach(function(k) {
+    const it = itemMap[k];
+    it.totalVariance = roundQty_(it.totalVariance);
+    const loss = netLossRp_(it, it.totalVariance, it.uom);
+    if (roundQty_(it.dirVariance) > 0) {
+      it.overuseRp = loss;
+      result.grandOveruseRp += loss;
+    } else {
+      it.underuseRp = loss;
+      result.grandUnderuseRp += loss;
+    }
+    it.totalLossRp = loss;
+    result.grandTotalLossRp += loss;
+    delete it._price;
+    delete it.dirVariance;
+  });
 
   result.summaryItems = Object.keys(itemMap).map(function(k) { return itemMap[k]; }).sort(function(a, b) {
     if (b.redDays.length !== a.redDays.length) return b.redDays.length - a.redDays.length;
@@ -883,6 +888,22 @@ function isVarianceFinding_(category, item, selisih, isRed) {
     return selisih !== 0 && isRed;   // Bakmie / Bakso / Tahu Walik & lainnya
   }
   return selisih !== 0 && isRed;
+}
+
+// Buang sisa pembulatan desimal (mis. 0.1 + 0.2 - 0.3) agar hasil net nol benar-benar 0
+function roundQty_(n) {
+  return (Math.round(n * 10000) / 10000) || 0;
+}
+
+// Rupiah dari qty akumulasi (net): |qty| x harga, dengan konversi UOM
+function netLossRp_(it, netQty, uom) {
+  if (!it._price) return 0;
+  const conv = convertQtyToPriceUom(Math.abs(netQty), uom, it._price.uom, it.item);
+  if (!conv.ok) {
+    it.uomWarning = "UOM (" + uom + " vs " + it._price.rawUom + ")";
+    return 0;
+  }
+  return Math.round(conv.qty * it._price.price);
 }
 
 // Membaca persentase dari teks tampilan sel ("5,2%", "-6.5 %", "100%") -> angka (5.2, -6.5, 100)
@@ -949,19 +970,19 @@ function analyzePenyusutan(ss, startDay, endDay, priceMap) {
           };
         }
         const it = itemMap[itemName];
-        let dayLossRp = 0;
-        if (it._price) {
-          const conv = convertQtyToPriceUom(Math.abs(varQty), uom, it._price.uom, itemName);
-          if (conv.ok) dayLossRp = Math.round(conv.qty * it._price.price);
-          else it.uomWarning = "UOM (" + uom + " vs " + it._price.rawUom + ")";
-        }
         it.redDays.push(d);
         it.totalShrinkageQty += varQty;
-        it.totalLossRp += dayLossRp;
-        result.grandTotalLossRp += dayLossRp;
       }
     }
   }
+
+  // Estimasi nilai per item = |akumulasi selisih susut| x harga
+  Object.keys(itemMap).forEach(function(k) {
+    const it = itemMap[k];
+    it.totalShrinkageQty = roundQty_(it.totalShrinkageQty);
+    it.totalLossRp = netLossRp_(it, it.totalShrinkageQty, it.uom);
+    result.grandTotalLossRp += it.totalLossRp;
+  });
 
   result.summaryItems = Object.keys(itemMap).map(function(k) { delete itemMap[k]._price; return itemMap[k]; })
     .sort(function(a, b) {
